@@ -279,17 +279,17 @@ pub fn APU(comptime Cpu: type, comptime Bus: type) type {
         }
 
         pub fn generate_sample(self: *Self) u8 {
-            const square: f32 = @floatFromInt(self.pulse1.getSample() + self.pulse2.getSample());
-            const square_output: f32 = if (square == 0.0)
-                0.0
+            const square: u32 = self.pulse1.getSample() + self.pulse2.getSample();
+            const square_output: u32 = if (square == 0)
+                0
             else
-                95.88 / ((8128.0 / square) + 100.0);
+                (244 * square) / (81 + square);
 
-            const triangle: f32 = @floatFromInt(self.triangle.getSample());
-            const noise: f32 = @floatFromInt(self.noise.getSample());
-            const dmc: f32 = 0.0;
-            const tnd = 159.79 / ((1.0 / ((triangle / 8227.0) + (noise / 12241.0) + (dmc / 22638.0)) + 100.0));
-            return @intFromFloat((square_output + tnd) * 255);
+            const triangle: u32 = self.triangle.getSample();
+            const noise: u32 = self.noise.getSample();
+            const dmc: u32 = 0;
+            const tnd = 3 * triangle + 2 * noise + dmc;
+            return @truncate(square_output + (417 * tnd / (243 + tnd)));
         }
 
         // This needs to be called every CPU cycle.
