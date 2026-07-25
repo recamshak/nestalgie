@@ -4,7 +4,6 @@ const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const APU = @import("./apu.zig").APU;
 const Controller = @import("./controller.zig");
-const tracy = @import("tracy");
 
 pub fn Nes(comptime Color: type) type {
     return struct {
@@ -132,8 +131,6 @@ pub fn Nes(comptime Color: type) type {
 
         pub fn tick(self: *Self) u16 {
             self.additional_cycles = 0;
-            const zone = tracy.initZone(@src(), .{ .name = "NES tick" });
-            defer zone.deinit();
 
             const cpu_cycles = self.cpu.execute_next_op() + self.additional_cycles;
             self.frame_consumed_cycle_count += cpu_cycles;

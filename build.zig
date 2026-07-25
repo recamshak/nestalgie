@@ -21,16 +21,6 @@ pub fn build(b: *std.Build) void {
     // target and optimize options) will be listed when running `zig build --help`
     // in this directory.
 
-    const tracy_enable =
-        b.option(bool, "tracy_enable", "Enable profiling") orelse
-        if (optimize == .Debug) true else false;
-
-    const tracy = b.dependency("tracy", .{
-        .target = target,
-        .optimize = optimize,
-        .tracy_enable = tracy_enable,
-    });
-
     // This creates a module, which represents a collection of source files alongside
     // some compilation options, such as optimization mode and linked system libraries.
     // Zig modules are the preferred way of making Zig code available to consumers.
@@ -49,9 +39,6 @@ pub fn build(b: *std.Build) void {
         // Later on we'll use this module as the root module of a test executable
         // which requires us to specify a target.
         .target = target,
-        .imports = &.{
-            .{ .name = "tracy", .module = tracy.module("tracy") },
-        },
     });
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function. While we could add a main function
@@ -91,18 +78,10 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "nestalgie", .module = mod },
-                .{ .name = "tracy", .module = tracy.module("tracy") },
             },
         }),
     });
-    if (tracy_enable) {
-        exe.linkLibrary(tracy.artifact("tracy"));
-        mod.linkLibrary(tracy.artifact("tracy"));
-    }
-    if (frontend == .SDL) {
-        exe.linkSystemLibrary("SDL3");
-        exe.linkLibC();
-    }
+    exe.root_module.linkSystemLibrary("SDL3", .{});
 
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
