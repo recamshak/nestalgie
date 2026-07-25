@@ -5,7 +5,7 @@ const PPU = @import("./ppu.zig").PPU;
 const APU = @import("./apu.zig").APU;
 const Controller = @import("./controller.zig");
 
-pub fn Nes(comptime Color: type) type {
+pub fn Nes(comptime Frontend: type) type {
     return struct {
         const Self = @This();
         const Cpu = CPU.Nes6502(Self);
@@ -13,12 +13,12 @@ pub fn Nes(comptime Color: type) type {
 
         allocator: std.mem.Allocator,
         cpu: Cpu,
-        ppu: PPU(Self, Cpu, Color),
+        ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
         controller: Controller,
         cartridge: Cartridge,
 
-        internal_ram: [2048]u8 = .{0} ** 2048,
+        internal_ram: [2048]u8 = @splat(0),
         // Additional cycles from a DMA write
         additional_cycles: u16 = 0,
 
@@ -38,9 +38,9 @@ pub fn Nes(comptime Color: type) type {
             };
         }
 
-        pub inline fn getPointer(self: *Self, address: u16) []u8 {
+        pub inline fn getPointer(self: *Self, address: u16) [*]u8 {
             return switch (address & 0xE000) {
-                0x0000 => return self.internal_ram[address & 0x07FF ..],
+                0x0000 => return self.internal_ram[address & 0x07FF ..].ptr,
                 0x2000, 0x4000 => @panic("Cannot get pointer"),
                 else => self.cartridge.getPointer(address),
             };
@@ -79,36 +79,42 @@ pub fn Nes(comptime Color: type) type {
             }
         }
 
-        pub inline fn ppu_read_u8(self: *Self, address: u16) u8 {
+        pub inline fn ppu_read(self: *Self, address: u16) u8 {
             return switch (address & 0xFF00) {
                 0x3F00 => self.ppu.paletteRead(address),
-                else => self.cartridge.ppu_read_u8(address),
+                else => self.cartridge.ppu_read(address),
+            };
+        }
+
+        pub inline fn ppuGetPointer(self: *Self, address: u16) [*]u8 {
+            return switch (address & 0xFF00) {
+                0x3F00 => unreachable,
+                else => self.cartridge.getPointer(address),
             };
         }
 
         pub inline fn ppu_write_u8(self: *Self, address: u16, value: u8) void {
             switch (address & 0xFF00) {
                 0x3F00 => self.ppu.paletteWrite(address, value),
-                else => self.cartridge.ppu_write_u8(address, value),
+                else => self.cartridge.ppu_write(address, value),
             }
         }
 
         pub fn create(
             allocator: std.mem.Allocator,
-            draw: *const fn (y: u8, scanline: [256]Color) void,
+            frontend: *Frontend,
             sampleHandler: *const fn (sample: u8) void,
-            system_palette: [64]Color,
             fetch_controller1: *const fn () Controller.Status,
             cartridge: Cartridge,
         ) !*Self {
             var nes = try allocator.create(Self);
             nes.* = .{
                 .cpu = Cpu{ .bus = nes },
-                .ppu = PPU(Self, Cpu, Color){
+                .ppu = PPU(Self, Cpu, Frontend){
                     .cpu = &nes.cpu,
-                    .draw = draw,
+                    //.draw = draw,
+                    .frontend = frontend,
                     .bus = nes,
-                    .system_palette = system_palette,
                 },
                 .apu = Apu{
                     .cpu = &nes.cpu,
@@ -134,25 +140,22 @@ pub fn Nes(comptime Color: type) type {
 
             const cpu_cycles = self.cpu.execute_next_op() + self.additional_cycles;
             self.frame_consumed_cycle_count += cpu_cycles;
-            for (0..cpu_cycles) |_| {
-                self.ppu.tick();
-                self.ppu.tick();
-                self.ppu.tick();
-                self.apu.tick();
-            }
+            // for (0..cpu_cycles) |_| {
+            //     self.apu.tick();
+            // }
+            self.ppu.tick2(cpu_cycles * 3);
             return cpu_cycles;
         }
 
         pub fn run_one_frame(self: *Self) void {
-            const zone = tracy.initZone(@src(), .{ .name = "Rendering" });
-            defer zone.deinit();
-
-            while (self.frame_consumed_cycle_count < self.frame_cycle_count) {
-                _ = self.tick();
+            var end_of_frame = false;
+            var cpu_cycle_drift: u32 = 0;
+            while (!end_of_frame) {
+                const ppu_cpu_cycle, end_of_frame = self.ppu.progress();
+                const cpu_cycle_budget = ppu_cpu_cycle - cpu_cycle_drift;
+                const actual_cpu_cycle = self.cpu.progress(cpu_cycle_budget);
+                cpu_cycle_drift = actual_cpu_cycle - cpu_cycle_budget;
             }
-            self.frame_consumed_cycle_count -= self.frame_cycle_count;
-            self.frame_cycle_count ^= 1;
-
             self.apu.newFrame();
         }
     };

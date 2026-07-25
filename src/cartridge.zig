@@ -23,21 +23,21 @@ pub const Cartridge = union(enum) {
         }
     }
 
-    pub fn ppu_read_u8(self: *Cartridge, address: u16) u8 {
+    pub fn ppu_read(self: *Cartridge, address: u16) u8 {
         return switch (self.*) {
-            inline else => |*m| m.ppu_read_u8(address),
+            inline else => |*m| m.ppu_ptr(address)[0],
         };
     }
 
-    pub fn ppu_write_u8(self: *Cartridge, address: u16, value: u8) void {
+    pub fn ppu_write(self: *Cartridge, address: u16, value: u8) void {
         switch (self.*) {
-            inline else => |*m| m.ppu_write_u8(address, value),
+            inline else => |*m| m.ppu_write(address, value),
         }
     }
 
-    pub fn getPointer(self: *Cartridge, address: u16) []u8 {
+    pub fn getPointer(self: *Cartridge, address: u16) [*]u8 {
         return switch (self.*) {
-            inline else => |*m| m.getPointer(address),
+            inline else => |*m| m.ppu_ptr(address),
         };
     }
 

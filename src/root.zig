@@ -6,3 +6,7 @@ pub const APU = @import("./apu.zig").APU;
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
+
+test {
+    _ = @import("./ppu.zig");
+}

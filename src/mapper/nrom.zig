@@ -10,27 +10,25 @@ pub const NROM = struct {
     pub inline fn read_u8(self: *NROM, address: u16) u8 {
         return self.prg_rom[address & self.address_mask];
     }
+
     pub inline fn write_u8(self: *NROM, address: u16, value: u8) void {
         self.prg_rom[address & self.address_mask] = value;
     }
 
-    pub inline fn ppu_read_u8(self: *NROM, address: u16) u8 {
+    pub inline fn ppu_ptr(self: *NROM, address: u16) [*]u8 {
         return switch (address & 0x2000) {
-            0x0000 => self.chr_rom[address & 0x1FFF],
-            0x2000 => self.vram[address & 0x07FF],
+            0x0000 => self.chr_rom[address & 0x1FFF ..].ptr,
+            0x2000 => self.vram[address & 0x07FF ..].ptr,
             else => unreachable,
         };
     }
-    pub inline fn ppu_write_u8(self: *NROM, address: u16, value: u8) void {
-        switch (address & 0x2000) {
-            0x0000 => self.chr_rom[address & 0x1FFF] = value,
-            0x2000 => self.vram[address & 0x07FF] = value,
-            else => unreachable,
-        }
+
+    pub inline fn ppu_write(self: *NROM, address: u16, value: u8) void {
+        self.ppu_ptr(address)[0] = value;
     }
 
-    pub fn getPointer(self: *NROM, address: u16) []u8 {
-        return self.prg_rom[address & self.address_mask ..];
+    pub fn getPointer(self: *NROM, address: u16) [*]u8 {
+        return self.prg_rom[address & self.address_mask ..].ptr;
     }
 
     pub fn from_ines(allocator: std.mem.Allocator, ines: *const INes) !NROM {

@@ -20,27 +20,24 @@ pub const UXROM = struct {
         self.active_prg_bank = self.prg_banks[value];
     }
 
-    pub inline fn ppu_read_u8(self: *UXROM, address: u16) u8 {
+    pub inline fn ppu_ptr(self: *UXROM, address: u16) [*]u8 {
         return switch (address & 0x2000) {
-            0x0000 => self.chr_rom[address & 0x1FFF],
-            0x2000 => self.vram[address & 0x07FF],
+            0x0000 => self.chr_rom[address & 0x1FFF ..].ptr,
+            0x2000 => self.vram[address & 0x07FF ..].ptr,
             else => unreachable,
         };
     }
-    pub inline fn ppu_write_u8(self: *UXROM, address: u16, value: u8) void {
-        switch (address & 0x2000) {
-            0x0000 => self.chr_rom[address & 0x1FFF] = value,
-            0x2000 => self.vram[address & 0x07FF] = value,
-            else => unreachable,
-        }
+
+    pub inline fn ppu_write(self: *UXROM, address: u16, value: u8) void {
+        self.ppu_ptr(address)[0] = value;
     }
 
-    pub fn getPointer(self: *UXROM, address: u16) []u8 {
+    pub fn getPointer(self: *UXROM, address: u16) [*]u8 {
         return switch (address & 0xC000) {
             // switchable bank
-            0x8000 => self.active_prg_bank[address & 0x3FFF ..],
+            0x8000 => self.active_prg_bank[address & 0x3FFF ..].ptr,
             // non-switchable bank (always the last)
-            0xC000 => self.fixed_prg_bank[address & 0x3FFF ..],
+            0xC000 => self.fixed_prg_bank[address & 0x3FFF ..].ptr,
             else => unreachable,
         };
     }
