@@ -12,7 +12,6 @@ const Self = @This();
 stream: *c.SDL_AudioStream = undefined,
 buffer: [32]u8 = undefined,
 buffer_index: usize = 0,
-log: std.fs.File = undefined,
 
 pub fn init(self: *Self) !void {
     const audio_specs = c.SDL_AudioSpec{
@@ -20,8 +19,6 @@ pub fn init(self: *Self) !void {
         .freq = 44100,
         .format = c.SDL_AUDIO_U8,
     };
-
-    self.log = try std.fs.cwd().createFile("audio.log", .{});
 
     if (!c.SDL_Init(c.SDL_INIT_AUDIO)) {
         std.log.err("Couldn't initialize SDL: {s}", .{c.SDL_GetError()});
@@ -51,7 +48,6 @@ pub fn queueSample(self: *Self, sample: u8) void {
 
 pub fn flush(self: *Self) void {
     if (self.buffer_index != 0) {
-        _ = self.log.write(self.buffer[0..self.buffer_index]) catch unreachable;
         if (!c.SDL_PutAudioStreamData(self.stream, &self.buffer, @intCast(self.buffer_index))) {
             std.log.err("Could flush audio data: {s}", .{c.SDL_GetError()});
         }

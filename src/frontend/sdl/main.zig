@@ -1,6 +1,4 @@
 const std = @import("std");
-const tracy = @import("tracy");
-
 const nestalgie = @import("nestalgie");
 const Display = @import("./display.zig");
 const Audio = @import("./audio.zig");
@@ -12,22 +10,18 @@ var allocator = std.heap.c_allocator;
 var display = Display{};
 var audio: Audio = Audio{};
 var keyboard_state: [*c]const bool = undefined;
-pub const log_level: std.log.Level = .err;
 
-pub fn main() !void {
-    tracy.setThreadName("Main");
+pub const std_options: std.Options = .{ .log_level = .info };
+
+pub fn main(init: std.process.Init) !void {
+    //tracy.setThreadName("Main");
+    //tracy.startupProfiler();
 
     display = try Display.init();
     defer display.deinit();
     keyboard_state = c.SDL_GetKeyboardState(0);
 
     try audio.init();
-
-    const draw = struct {
-        fn call(y: u8, scanline: [256]u32) void {
-            display.draw(y, scanline);
-        }
-    }.call;
 
     const sampleHandler = struct {
         fn call(sample: u8) void {
@@ -49,17 +43,16 @@ pub fn main() !void {
         }
     }.call;
 
-    const filepath = std.mem.span(std.os.argv[1]);
-    const data = try std.fs.cwd().readFileAlloc(allocator, filepath, 512 * 1024);
+    const filepath = std.mem.span(init.minimal.args.vector[1]);
+    const data = try std.Io.Dir.cwd().readFileAlloc(init.io, filepath, allocator, std.Io.Limit.limited(512 * 1024));
     defer allocator.free(data);
 
     var ines = try nestalgie.INes.parse(data);
     const cartridge = try nestalgie.Cartridge.from_ines(allocator, &ines);
-    var nes = try nestalgie.Nes.Nes(u32).create(
+    var nes = try nestalgie.Nes.Nes(Display).create(
         allocator,
-        draw,
+        &display,
         sampleHandler,
-        display.palette,
         fetchController1,
         cartridge,
     );
@@ -70,7 +63,6 @@ pub fn main() !void {
         nes.run_one_frame();
         audio.flush();
         display.render() catch unreachable;
-        tracy.frameMark();
 
         var event: c.SDL_Event = undefined;
         while (c.SDL_PollEvent(&event)) {
@@ -81,9 +73,8 @@ pub fn main() !void {
                 c.SDL_EVENT_KEY_UP => {
                     if (event.key.scancode == c.SDL_SCANCODE_Y) {
                         var filename_buffer: [64]u8 = undefined;
-                        var tv: std.posix.timeval = undefined;
-                        std.posix.gettimeofday(&tv, null);
-                        const filename = try std.fmt.bufPrintZ(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{ tv.sec, @as(u32, @intCast(tv.usec)) });
+                        var ts = std.Io.Timestamp.now(init.io, std.Io.Clock.real);
+                        const filename = try std.fmt.bufPrintZ(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{ ts.toSeconds(), @as(u32, @intCast(ts.toMicroseconds())) });
                         const s = c.SDL_CreateSurfaceFrom(256, 240, c.SDL_PIXELFORMAT_XBGR8888, &display.frame_buffer, 256 * 4);
                         _ = c.SDL_SaveBMP(s, filename);
                     }
