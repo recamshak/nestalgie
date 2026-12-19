@@ -22,9 +22,6 @@ pub fn Nes(comptime Frontend: type) type {
         // Additional cycles from a DMA write
         additional_cycles: u16 = 0,
 
-        frame_consumed_cycle_count: u32 = 0,
-        frame_cycle_count: u32 = 29_780,
-
         pub inline fn read_u8(self: *Self, address: u16) u8 {
             return switch (address & 0xE000) {
                 0x0000 => self.internal_ram[address & 0x07FF],
@@ -128,18 +125,6 @@ pub fn Nes(comptime Frontend: type) type {
             self.allocator.destroy(self);
         }
 
-        pub fn tick(self: *Self) u16 {
-            self.additional_cycles = 0;
-
-            const cpu_cycles = self.cpu.execute_next_op() + self.additional_cycles;
-            self.frame_consumed_cycle_count += cpu_cycles;
-            // for (0..cpu_cycles) |_| {
-            //     self.apu.tick();
-            // }
-            self.ppu.tick2(cpu_cycles * 3);
-            return cpu_cycles;
-        }
-
         pub fn run_one_frame(self: *Self) void {
             var end_of_frame = false;
             var cpu_cycle_drift: u32 = 0;
@@ -147,6 +132,7 @@ pub fn Nes(comptime Frontend: type) type {
                 const ppu_cpu_cycle, end_of_frame = self.ppu.progress();
                 const cpu_cycle_budget = ppu_cpu_cycle - cpu_cycle_drift;
                 const actual_cpu_cycle = self.cpu.progress(cpu_cycle_budget);
+                for (0..actual_cpu_cycle) |_| self.apu.tick();
                 cpu_cycle_drift = actual_cpu_cycle - cpu_cycle_budget;
             }
             self.apu.newFrame();
