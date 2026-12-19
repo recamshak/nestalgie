@@ -86,13 +86,6 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        pub inline fn ppuGetPointer(self: *Self, address: u16) [*]u8 {
-            return switch (address & 0xFF00) {
-                0x3F00 => unreachable,
-                else => self.cartridge.getPointer(address),
-            };
-        }
-
         pub inline fn ppu_write_u8(self: *Self, address: u16, value: u8) void {
             switch (address & 0xFF00) {
                 0x3F00 => self.ppu.paletteWrite(address, value),

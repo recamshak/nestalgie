@@ -114,8 +114,10 @@ pub fn PPU(
         const Self = @This();
         const Color: type = ColorType(Frontend);
 
+        /// Two horizontally adjacent tiles. Each tile has its own palette because
+        /// the pair is not necessarily aligned on a 16-pixel attribute quadrant.
         const Tile = struct {
-            palette: [4]Color,
+            palettes: [2][4]Color,
             pattern_lsb: u16,
             pattern_msb: u16,
         };
@@ -236,32 +238,8 @@ pub fn PPU(
         }
 
         fn draw2TilesBackground(self: *Self) void {
-            const tile = &self.tile;
-            // palette indexes of even pixels in a packed form with 2 bits per pixels:
-            const pattern_even: u32 = (tile.pattern_msb & 0xAAAA) | ((tile.pattern_lsb & 0xAAAA) >> 1);
-            // palette indexes of odd pixels in a packed form with 2 bits per pixels
-            const pattern_odd: u32 = ((tile.pattern_msb & 0x5555) << 1) | (tile.pattern_lsb & 0x5555);
-            const pattern: u32 = pattern_even << 16 | pattern_odd;
-            const pattern_offsets: [16]u5 = [16]u5{ 30, 14, 28, 12, 26, 10, 24, 8, 22, 6, 20, 4, 18, 2, 16, 0 };
-
-            const from = if (self.dot == 1) self.x else 0;
-            const to = @min(16, 256 - (self.dot - 1) + self.x);
-            for (from..to, from + self.dot - 1 - self.x..) |i, x| {
-                // TODO: move that out of the loop
-                // if (x <= 7 and !self.mask.show_background_in_leftmost_8_pixels) {
-                //     self.pixel_buffer[x] = tile.palette[0];
-                //     self.pixel_transparent[x] = true;
-                //     continue;
-                // }
-                const palette_idx = (pattern >> pattern_offsets[i]) & 3;
-                self.pixel_buffer[x] = tile.palette[palette_idx];
-                self.pixel_transparent[x] = palette_idx == 0;
-            }
-
-            // const border = to -| 1 +| (self.dot - 1) -| self.x;
-            // if (border < 256) {
-            //     self.pixel_buffer[to -| 1 +| (self.dot - 1) -| self.x] = 0x00FF0000;
-            // }
+            const from_x: u8 = if (self.dot == 1) self.x else 0;
+            self.drawBg(from_x, from_x + self.dot - 1 - self.x);
         }
 
         /// Draw all the [self.sprites] on the current scanline at once.
@@ -288,43 +266,7 @@ pub fn PPU(
             }
         }
 
-        fn getScanlineAttribues(self: *Self) [*]u8 {
-            const v = self.v.asWord();
-            const address = 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
-            return self.bus.ppuGetPointer(address);
-        }
-
-        fn fetchScanlinePaletteHighBits(self: *Self, palette_highs: *[16]u5) void {
-            const attributes = getScanlineAttribues(self);
-            const row_shift: u3 = @truncate((self.v.coarse_y_scroll & 2) << 1);
-            // The attribute pointer is rounded down to a 4-tile block, while the nametable
-            // pointer starts exactly at coarse_x. So when coarse_x & 2 is set, the first cell
-            // of the scanline is the *right* quadrant of the first attribute byte, not the left
-            // one. Ignoring this shifts every palette by one cell (16 pixels).
-            const first_quadrant: usize = (self.v.coarse_x_scroll & 2) >> 1;
-
-            for (0..16) |cell| {
-                const quadrant = first_quadrant + cell;
-                const col_shift: u3 = if (quadrant & 1 == 1) 2 else 0;
-                palette_highs[cell] = @truncate(((attributes[quadrant >> 1] >> (row_shift + col_shift)) & 0x3) << 2);
-            }
-        }
-
-        fn getScanlineNametable(self: *Self) [*]u8 {
-            const address = 0x2000 | (self.v.asWord() & 0x0FFF);
-            return self.bus.ppuGetPointer(address);
-        }
-
         fn drawScanline(self: *Self) void {
-            // TODO:
-            // a scanline can cross two nametables that are not necessarily contiguous in real memory.
-            // Thus we need to get two pointeers.
-
-            var palette_high_bits: [16]u5 = undefined;
-            fetchScanlinePaletteHighBits(self, &palette_high_bits);
-            const nametable = self.getScanlineNametable();
-            const patterns: [*]u8 = self.bus.ppuGetPointer(self.pattern_base_address);
-
             if (!self.mask.show_background_in_leftmost_8_pixels) {
                 for (0..8) |x| {
                     self.pixel_buffer[x] = self.frontend.palette[self.palette[0]];
@@ -332,25 +274,12 @@ pub fn PPU(
                 }
             }
 
-            //            if (self.scanline % 8 == 0) {
-            //               const address = 0x2000 | (self.v.asWord() & 0x0FFF);
-            //              std.log.err("{d: >3} ({x:0>4}): {x}", .{ self.scanline, address, nametable[0..32] });
-            //         }
-
-            for (0..16) |cell| {
-                const pattern_lsb_left: u16 = patterns[@as(u16, nametable[cell * 2]) << 4 | self.v.fine_y_scroll];
-                const pattern_msb_left: u16 = patterns[@as(u16, nametable[cell * 2]) << 4 | self.v.fine_y_scroll | 8];
-                const pattern_lsb_right: u16 = patterns[@as(u16, nametable[cell * 2 + 1]) << 4 | self.v.fine_y_scroll];
-                const pattern_msb_right: u16 = patterns[@as(u16, nametable[cell * 2 + 1]) << 4 | self.v.fine_y_scroll | 8];
-                const palette_hi = palette_high_bits[cell];
-                const palette = .{
-                    self.frontend.palette[self.palette[0]],
-                    self.frontend.palette[self.palette[palette_hi | 1]],
-                    self.frontend.palette[self.palette[palette_hi | 2]],
-                    self.frontend.palette[self.palette[palette_hi | 3]],
-                };
+            // A fine X scroll shifts the scanline left by self.x pixels, so 33 tiles overlap it.
+            const cell_count: usize = if (self.x == 0) 16 else 17;
+            for (0..cell_count) |cell| {
+                self.fetch2Tiles();
                 var from_x: u8 = 0;
-                var buffer_index: u32 = @truncate(cell * 16 -| self.x);
+                var buffer_index: usize = cell * 16 -| self.x;
                 if (cell == 0) {
                     if (self.mask.show_background_in_leftmost_8_pixels) {
                         from_x = self.x;
@@ -359,52 +288,54 @@ pub fn PPU(
                         buffer_index = 8;
                     }
                 }
-                self.drawBg(
-                    pattern_lsb_left << 8 | pattern_lsb_right,
-                    pattern_msb_left << 8 | pattern_msb_right,
-                    palette,
-                    from_x,
-                    buffer_index,
-                );
+                self.drawBg(from_x, buffer_index);
             }
         }
 
-        fn drawBg(self: *Self, pattern_lsb: u16, pattern_msb: u16, palette: [4]Color, from_x: u8, buffer_index: u32) void {
+        fn drawBg(self: *Self, from_x: u8, buffer_index: usize) void {
+            const tile = &self.tile;
             const pattern_offsets: [16]u5 = [16]u5{ 30, 14, 28, 12, 26, 10, 24, 8, 22, 6, 20, 4, 18, 2, 16, 0 };
             // palette indexes of even pixels in a packed form with 2 bits per pixels
-            const pattern_even: u32 = (pattern_msb & 0xAAAA) | ((pattern_lsb & 0xAAAA) >> 1);
+            const pattern_even: u32 = (tile.pattern_msb & 0xAAAA) | ((tile.pattern_lsb & 0xAAAA) >> 1);
             // palette indexes of odd pixels in a packed form with 2 bits per pixels
-            const pattern_odd: u32 = ((pattern_msb & 0x5555) << 1) | (pattern_lsb & 0x5555);
+            const pattern_odd: u32 = ((tile.pattern_msb & 0x5555) << 1) | (tile.pattern_lsb & 0x5555);
             const pattern: u32 = pattern_even << 16 | pattern_odd;
 
-            for (from_x..16, buffer_index..) |pi, bi| {
+            const to_x = @min(16, from_x + (self.pixel_buffer.len - buffer_index));
+            for (from_x..to_x, buffer_index..) |pi, bi| {
                 const palette_idx = (pattern >> pattern_offsets[pi]) & 3;
-                self.pixel_buffer[bi] = palette[palette_idx];
+                self.pixel_buffer[bi] = tile.palettes[pi >> 3][palette_idx];
                 self.pixel_transparent[bi] = palette_idx == 0;
             }
         }
 
-        fn fetch2Tiles(self: *Self) void {
+        fn fetchTilePalette(self: *Self) [4]Color {
             const attribute = self.fetchAttribute();
             const attribute_shift: u3 = @truncate((self.v.coarse_y_scroll & 2) << 1 | (self.v.coarse_x_scroll & 2));
             const palette_hi: u4 = @truncate(((attribute >> attribute_shift) & 0x03) << 2);
+            return .{
+                self.frontend.palette[self.palette[0]],
+                self.frontend.palette[self.palette[palette_hi | 1]],
+                self.frontend.palette[self.palette[palette_hi | 2]],
+                self.frontend.palette[self.palette[palette_hi | 3]],
+            };
+        }
 
+        fn fetch2Tiles(self: *Self) void {
+            const palette_left = self.fetchTilePalette();
             var nametable = self.fetchNametable();
             const pattern_lsb_left: u16 = self.fetchPattern(nametable, 0);
             const pattern_msb_left: u16 = self.fetchPattern(nametable, 1);
             self.incCoarseX();
+
+            const palette_right = self.fetchTilePalette();
             nametable = self.fetchNametable();
             const pattern_lsb_right: u16 = self.fetchPattern(nametable, 0);
             const pattern_msb_right: u16 = self.fetchPattern(nametable, 1);
             self.incCoarseX();
 
             self.tile = Tile{
-                .palette = .{
-                    self.frontend.palette[self.palette[0]],
-                    self.frontend.palette[self.palette[palette_hi | 1]],
-                    self.frontend.palette[self.palette[palette_hi | 2]],
-                    self.frontend.palette[self.palette[palette_hi | 3]],
-                },
+                .palettes = .{ palette_left, palette_right },
                 .pattern_lsb = (pattern_lsb_left << 8) | pattern_lsb_right,
                 .pattern_msb = (pattern_msb_left << 8) | pattern_msb_right,
             };
