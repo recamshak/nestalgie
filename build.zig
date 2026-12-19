@@ -58,6 +58,10 @@ pub fn build(b: *std.Build) void {
     // don't need and to put everything under a single module.
     const exe = b.addExecutable(.{
         .name = "nestalgie",
+        // Zig's self-hosted ELF linker rejects the R_X86_64_PC64 relocations in
+        // the .sframe section of the system glibc crt1.o.
+        .use_llvm = true,
+        .use_lld = true,
         .root_module = b.createModule(.{
             // b.createModule defines a new module just like b.addModule but,
             // unlike b.addModule, it does not expose the module to consumers of
@@ -69,6 +73,8 @@ pub fn build(b: *std.Build) void {
             // definition if desireable (e.g. firmware for embedded devices).
             .target = target,
             .optimize = optimize,
+            // needed by SDL3
+            .link_libc = true,
             // List of modules available for import in source files part of the
             // root module.
             .imports = &.{
@@ -130,6 +136,8 @@ pub fn build(b: *std.Build) void {
     // hence why we have to create two separate ones.
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
+        .use_llvm = true,
+        .use_lld = true,
     });
 
     // A run step that will run the second test executable.
