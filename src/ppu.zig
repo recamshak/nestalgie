@@ -297,12 +297,16 @@ pub fn PPU(
         fn fetchScanlinePaletteHighBits(self: *Self, palette_highs: *[16]u5) void {
             const attributes = getScanlineAttribues(self);
             const row_shift: u3 = @truncate((self.v.coarse_y_scroll & 2) << 1);
+            // The attribute pointer is rounded down to a 4-tile block, while the nametable
+            // pointer starts exactly at coarse_x. So when coarse_x & 2 is set, the first cell
+            // of the scanline is the *right* quadrant of the first attribute byte, not the left
+            // one. Ignoring this shifts every palette by one cell (16 pixels).
+            const first_quadrant: usize = (self.v.coarse_x_scroll & 2) >> 1;
 
-            for (0..8) |i| {
-                const palette_high_left: u5 = @truncate(((attributes[i] >> row_shift) & 0x3) << 2);
-                const palette_high_right: u5 = @truncate(((attributes[i] >> (row_shift + 2)) & 0x3) << 2);
-                palette_highs[i * 2] = palette_high_left;
-                palette_highs[i * 2 + 1] = palette_high_right;
+            for (0..16) |cell| {
+                const quadrant = first_quadrant + cell;
+                const col_shift: u3 = if (quadrant & 1 == 1) 2 else 0;
+                palette_highs[cell] = @truncate(((attributes[quadrant >> 1] >> (row_shift + col_shift)) & 0x3) << 2);
             }
         }
 
