@@ -66,11 +66,6 @@ const EvaluatedSprite = struct {
     pattern_msb: u8,
     is_sprite_0: bool,
 };
-const PPUADDR = packed struct(u16) {
-    lo: u8 = 0,
-    hi: u8 = 0,
-};
-
 const VRAMADDR = packed struct(u16) {
     coarse_x_scroll: u5 = 0,
     coarse_y_scroll: u5 = 0,
@@ -129,15 +124,12 @@ pub fn PPU(
         x: u3 = 0,
         w: u1 = 0,
 
-        first_scanline: u8 = 8,
-        last_scanline: u8 = 231,
-
         ctrl: PPUCTRL = .{},
         mask: PPUMASK = .{},
         status: PPUSTATUS = .{},
         oamaddr: u8 = 0,
 
-        oam: [256]Sprite = @splat(Sprite{}),
+        oam: [64]Sprite = @splat(Sprite{}),
         sprites: [8]EvaluatedSprite = undefined,
         sprites_count: u8 = 0,
 
@@ -147,10 +139,8 @@ pub fn PPU(
         latch: u8 = 0,
         ppudata_read_latch: u8 = 0,
 
-        cycle_until_next_step: i32 = 341,
         scanline: u16 = 261,
         dot: u16 = 0,
-        is_odd_frame: bool = false,
 
         pattern_base_address: u16 = 0,
 
@@ -237,36 +227,12 @@ pub fn PPU(
             return val;
         }
 
-        fn draw2TilesBackground(self: *Self) void {
-            const from_x: u8 = if (self.dot == 1) self.x else 0;
-            self.drawBg(from_x, from_x + self.dot - 1 - self.x);
+        fn clearBackground(self: *Self) void {
+            @memset(&self.pixel_buffer, self.frontend.palette[self.palette[0]]);
+            @memset(&self.pixel_transparent, true);
         }
 
-        /// Draw all the [self.sprites] on the current scanline at once.
-        fn drawSprites(self: *Self) void {
-            for (self.sprites[0..self.sprites_count]) |*sprite| {
-                const to = @min(8, (255 - sprite.x) +| 1);
-                for (0..to) |i| {
-                    const x = sprite.x + i;
-                    const bit: u3 = 7 - @as(u3, @truncate(i));
-                    const pattern_lsb = (sprite.pattern_lsb >> bit & 1);
-                    const pattern_msb = (sprite.pattern_msb >> bit & 1);
-                    if (pattern_msb | pattern_lsb != 0) {
-                        const is_background_opaque = !self.pixel_transparent[x];
-                        const palette_idx: u5 = @truncate(0x10 | @as(u8, sprite.palette) << 2 | @as(u8, pattern_msb) << 1 | @as(u8, pattern_lsb));
-                        if (sprite.is_sprite_0 and self.mask.enable_backgroud_rendering and is_background_opaque and (pattern_lsb | pattern_msb != 0)) {
-                            self.status.sprite_0_hit = 1;
-                        }
-                        if (!(sprite.priority == 1 and is_background_opaque)) {
-                            // FIXME: here we need to keep the *original* background color, ignoring any sprite rendered in between.
-                            self.pixel_buffer[x] = self.frontend.palette[self.palette[palette_idx]];
-                        }
-                    }
-                }
-            }
-        }
-
-        fn drawScanline(self: *Self) void {
+        fn drawBackground(self: *Self) void {
             if (!self.mask.show_background_in_leftmost_8_pixels) {
                 for (0..8) |x| {
                     self.pixel_buffer[x] = self.frontend.palette[self.palette[0]];
@@ -341,50 +307,76 @@ pub fn PPU(
             };
         }
 
-        fn drawBackground(self: *Self) void {
-            const x = self.dot - 1;
-            if (x <= 7 and !self.mask.show_background_in_leftmost_8_pixels) {
-                self.pixel_buffer[x] = self.system_palette[self.palette[0]];
-                self.pixel_transparent[x] = true;
-                return;
+        /// Sprite evaluation runs on the previous scanline, so OAM Y holds the first scanline minus one.
+        /// Hence no sprite is visible on scanline 0.
+        fn evaluateSprites(self: *Self) void {
+            self.sprites_count = 0;
+            if (self.scanline == 0) return;
+
+            const evaluated_scanline = self.scanline - 1;
+            const sprite_height: u16 = if (self.ctrl.sprite_size == ._8x8) 8 else 16;
+            for (self.oam, 0..) |sprite, oam_index| {
+                if (evaluated_scanline < sprite.y or evaluated_scanline - sprite.y >= sprite_height) continue;
+                if (self.sprites_count == self.sprites.len) {
+                    // The hardware sprite overflow bug is not reproduced (https://www.nesdev.org/wiki/PPU_sprite_evaluation#Sprite_overflow_bug).
+                    self.status.sprite_overflow = 1;
+                    return;
+                }
+                const row: u4 = @intCast(evaluated_scanline - sprite.y);
+                self.sprites[self.sprites_count] = self.fetchSpriteRow(sprite, row, oam_index == 0);
+                self.sprites_count += 1;
             }
-            const pattern_mask: u8 = @as(u8, 1) << (7 - self.x);
-            const pattern_msb: u2 = @intFromBool(self.context.pattern_msb & pattern_mask != 0);
-            const pattern_lsb: u2 = @intFromBool(self.context.pattern_lsb & pattern_mask != 0);
-            const palette_msb: u4 = @intFromBool(self.context.palette_msb & pattern_mask != 0);
-            const palette_lsb: u4 = @intFromBool(self.context.palette_lsb & pattern_mask != 0);
-            const is_transparent = pattern_msb | pattern_lsb == 0;
-
-            const palette_idx: u5 = if (is_transparent)
-                0
-            else
-                @as(u5, palette_msb) << 3 | @as(u5, palette_lsb) << 2 | @as(u5, pattern_msb) << 1 | @as(u5, pattern_lsb);
-
-            self.pixel_buffer[x] = self.system_palette[self.palette[palette_idx]];
-            self.pixel_transparent[x] = is_transparent;
         }
 
-        fn drawSprite(self: *Self) void {
-            const x = self.dot - 1;
-            if (x <= 7 and !self.mask.show_sprite_in_leftmost_8_pixels) return;
-            const background_color = self.pixel_buffer[x];
-            const is_background_opaque = !self.pixel_transparent[x];
+        fn fetchSpriteRow(self: *Self, sprite: Sprite, row: u4, is_sprite_0: bool) EvaluatedSprite {
+            const last_row: u4 = if (self.ctrl.sprite_size == ._8x8) 7 else 15;
+            const pattern_row = if (sprite.attribue.flip_vertically) last_row - row else row;
+            const pattern_table: u1, const tile_index: u8 = switch (self.ctrl.sprite_size) {
+                ._8x8 => .{ self.ctrl.sprite_pattern_table_address, @bitCast(sprite.tile) },
+                ._8x16 => .{ sprite.tile.bank, @as(u8, sprite.tile.tile_number) << 1 | (pattern_row >> 3) },
+            };
+            const address = @as(u16, pattern_table) << 12 | @as(u16, tile_index) << 4 | (pattern_row & 7);
+            const pattern_lsb = self.bus.ppu_read(address);
+            const pattern_msb = self.bus.ppu_read(address + 8);
+            const flip = sprite.attribue.flip_horizontally;
+
+            return .{
+                .x = sprite.x,
+                .palette = sprite.attribue.palette,
+                .pattern_lsb = if (flip) @bitReverse(pattern_lsb) else pattern_lsb,
+                .pattern_msb = if (flip) @bitReverse(pattern_msb) else pattern_msb,
+                .priority = sprite.attribue.priority,
+                .is_sprite_0 = is_sprite_0,
+            };
+        }
+
+        /// Must run after the background of the scanline is drawn, since priority and sprite 0 hit
+        /// depend on `pixel_transparent`.
+        fn drawSprites(self: *Self) void {
+            const first_visible_x: usize = if (self.mask.show_sprite_in_leftmost_8_pixels) 0 else 8;
+            // The opaque pixel of the lowest OAM index sprite wins even when it is behind the
+            // background, which hides any higher index sprite at that pixel.
+            var is_covered_by_sprite: [256]bool = @splat(false);
+
             for (self.sprites[0..self.sprites_count]) |sprite| {
-                if (sprite.x > x or x > sprite.x +| 7) continue;
-                const bit: u3 = 7 - @as(u3, @truncate(x - sprite.x));
-                const pattern_lsb = (sprite.pattern_lsb >> bit & 1);
-                const pattern_msb = (sprite.pattern_msb >> bit & 1);
-                if (pattern_msb | pattern_lsb != 0) {
-                    const palette_idx: u5 = @truncate(0x10 | @as(u8, sprite.palette) << 2 | @as(u8, pattern_msb) << 1 | @as(u8, pattern_lsb));
-                    if (sprite.is_sprite_0 and self.mask.enable_backgroud_rendering and is_background_opaque and (pattern_lsb | pattern_msb != 0)) {
+                for (0..8) |column| {
+                    const x = @as(usize, sprite.x) + column;
+                    if (x >= self.pixel_buffer.len) break;
+                    if (x < first_visible_x or is_covered_by_sprite[x]) continue;
+
+                    const bit: u3 = @intCast(7 - column);
+                    const color_index: u2 = @truncate((sprite.pattern_msb >> bit & 1) << 1 | (sprite.pattern_lsb >> bit & 1));
+                    if (color_index == 0) continue;
+
+                    is_covered_by_sprite[x] = true;
+                    const is_background_opaque = !self.pixel_transparent[x];
+                    if (sprite.is_sprite_0 and is_background_opaque and x != 255) {
                         self.status.sprite_0_hit = 1;
                     }
-                    if (sprite.priority == 1 and is_background_opaque) {
-                        self.pixel_buffer[x] = background_color;
-                    } else {
-                        self.pixel_buffer[x] = self.system_palette[self.palette[palette_idx]];
+                    if (sprite.priority == 0 or !is_background_opaque) {
+                        const palette_index = 0x10 | @as(u5, sprite.palette) << 2 | color_index;
+                        self.pixel_buffer[x] = self.frontend.palette[self.palette[palette_index]];
                     }
-                    break;
                 }
             }
         }
@@ -471,152 +463,21 @@ pub fn PPU(
             }
         }
 
-        fn fetchSprites(self: *Self) void {
-            const y: u16 = self.scanline;
-            const y_min: u16 = y -| @as(u16, if (self.ctrl.sprite_size == ._8x8) 8 else 16) + 1;
-
-            self.status.sprite_overflow = 0;
-            self.sprites_count = 0;
-            for (self.oam, 0..) |sprite, idx| {
-                if (y_min <= sprite.y and sprite.y <= y) {
-                    if (self.sprites_count == 8) {
-                        // we don't reproduce the sprite overflow bug (https://www.nesdev.org/wiki/PPU_sprite_evaluation#Sprite_overflow_bug)
-                        self.status.sprite_overflow = 1;
-                        break;
-                    } else {
-                        self.sprites[self.sprites_count] = self.evaluateSprite(sprite, idx);
-                        self.sprites_count += 1;
-                    }
-                }
-            }
-            std.mem.reverse(EvaluatedSprite, self.sprites[0..self.sprites_count]);
-        }
-
-        fn evaluateSprite(self: *Self, sprite: Sprite, idx: usize) EvaluatedSprite {
-            var base_address: u16 = undefined;
-            var tile_index: u8 = undefined;
-            var sprite_row_number: u8 = undefined;
-
-            switch (self.ctrl.sprite_size) {
-                ._8x8 => {
-                    base_address = 0x1000 * @as(u16, self.ctrl.sprite_pattern_table_address);
-                    sprite_row_number = @truncate(switch (sprite.attribue.flip_vertically) {
-                        true => 7 - (self.scanline - sprite.y),
-                        false => self.scanline - sprite.y,
-                    });
-                    tile_index = @bitCast(sprite.tile);
-                },
-                ._8x16 => {
-                    base_address = 0x1000 * @as(u16, sprite.tile.bank);
-                    sprite_row_number = @truncate(switch (sprite.attribue.flip_vertically) {
-                        true => 15 - (self.scanline - sprite.y),
-                        false => self.scanline - sprite.y,
-                    });
-                    tile_index = (@as(u8, sprite.tile.tile_number) << 1) | @as(u8, if (sprite_row_number >= 8) 1 else 0);
-                },
-            }
-            const address = base_address + @as(u16, tile_index) * 16 + (sprite_row_number % 8);
-            const pattern_lsb = self.bus.ppu_read(address);
-            const pattern_msb = self.bus.ppu_read(address + 8);
-
-            return .{
-                .x = sprite.x,
-                .palette = sprite.attribue.palette,
-                .pattern_lsb = if (sprite.attribue.flip_horizontally) @bitReverse(pattern_lsb) else pattern_lsb,
-                .pattern_msb = if (sprite.attribue.flip_horizontally) @bitReverse(pattern_msb) else pattern_msb,
-                .priority = sprite.attribue.priority,
-                .is_sprite_0 = idx == 0,
-            };
-        }
-
-        pub fn visible_scanline(self: *Self) void {
-            switch (self.dot) {
-                0 => {},
-                1...255 => {
-                    self.drawNextPixel();
-                    self.fetch_tile_phase_tick();
-                },
-                256 => {
-                    self.fetch_tile_phase_tick();
-                    self.drawNextPixel();
-                    if (self.scanline != 261) {
-                        self.frontend.draw(@truncate(self.scanline), self.pixel_buffer);
-                    }
-                    self.incY();
-                },
-                257 => {
-                    self.v.coarse_x_scroll = self.t.coarse_x_scroll;
-                    self.v.nametable = (self.v.nametable & 2) | (self.t.nametable & 1);
-                },
-                258...260 => {},
-                // It seems very unlikely that games would deliberately do bank switching between sprites so we do it all in one go.
-                // This is done at dot 261 so that MMC3's scanline counter is triggered at the right time.
-                261 => if (self.scanline != 261 and self.mask.enable_sprite_rendering) {
-                    self.fetchSprites();
-                },
-                262...279 => {},
-                280...304 => if (self.scanline == 261) {
-                    self.v.coarse_y_scroll = self.t.coarse_y_scroll;
-                    self.v.fine_y_scroll = self.t.fine_y_scroll;
-                },
-                305...320 => {},
-                321...336 => {
-                    self.shift_registers();
-                    self.fetch_tile_phase_tick();
-                },
-                337...340 => {},
-                else => unreachable,
-            }
-        }
-
-        pub fn tick(self: *Self, ppu_cycles: u16) void {
-            for (0..ppu_cycles) |_| {
-                if (self.renderingEnabled() and (self.scanline == 261 or self.scanline <= 239)) {
-                    self.visible_scanline();
-                }
-                if (self.dot == 1 and self.scanline == 241) {
-                    self.status.vblank = 1;
-                    self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
-                }
-                if (self.dot == 1 and self.scanline == 261) {
-                    self.status.vblank = 0;
-                    self.status.sprite_0_hit = 0;
-                    self.status.sprite_overflow = 0;
-                    self.cpu.set_nmi(0);
-                }
-
-                self.dot = (self.dot + 1) % 341;
-                if (self.dot == 0) {
-                    self.scanline = (self.scanline + 1) % 262;
-                    if (self.scanline == 0) {
-                        self.is_odd_frame = !self.is_odd_frame;
-                        if (self.is_odd_frame) {
-                            self.dot = 1;
-                        }
-                    }
-                }
-            }
-        }
-
         // make as much progress as possible and returns the number of CPU cycles it took.
         pub fn progress(self: *Self) std.meta.Tuple(&.{ u16, bool }) {
             switch (self.scanline) {
                 // visible scanlines
                 0...239 => {
                     if (self.renderingEnabled()) {
-                        self.drawScanline();
+                        if (self.mask.enable_backgroud_rendering) self.drawBackground() else self.clearBackground();
+                        self.evaluateSprites();
+                        if (self.mask.enable_sprite_rendering) self.drawSprites();
 
-                        // FIXME: check if it's still necessary
                         self.incY();
                         self.v.coarse_x_scroll = self.t.coarse_x_scroll;
                         self.v.nametable = (self.v.nametable & 2) | (self.t.nametable & 1);
 
                         self.frontend.draw(@truncate(self.scanline), self.pixel_buffer);
-                    }
-
-                    // FIXME: remove this
-                    if (self.scanline == 32) {
-                        self.status.sprite_0_hit = 1;
                     }
 
                     self.scanline += 1;
@@ -647,215 +508,174 @@ pub fn PPU(
                 else => unreachable,
             }
         }
-
-        pub fn tick2(self: *Self, ppu_cycles: u16) void {
-            self.cycle_until_next_step -= ppu_cycles;
-            //self.drawScanline();
-
-            while (self.cycle_until_next_step <= 0) {
-                switch (self.scanline) {
-                    // visible line
-                    0...239 => switch (self.dot) {
-                        1...241 => {
-                            if (self.renderingEnabled()) {
-                                self.draw2TilesBackground();
-                                self.fetch2Tiles();
-                            }
-                            self.dot += 16;
-                            self.cycle_until_next_step += 16;
-                        },
-
-                        257 => {
-                            if (self.renderingEnabled()) {
-                                self.draw2TilesBackground();
-                                self.drawSprites();
-                                self.frontend.draw(@truncate(self.scanline), self.pixel_buffer);
-                                self.incY();
-
-                                self.v.coarse_x_scroll = self.t.coarse_x_scroll;
-                                self.v.nametable = (self.v.nametable & 2) | (self.t.nametable & 1);
-                            }
-
-                            self.fetchSprites();
-                            self.dot = 321;
-                            self.cycle_until_next_step += 64;
-                        },
-
-                        321 => {
-                            if (self.renderingEnabled()) {
-                                self.fetch2Tiles();
-                            }
-                            if (self.scanline == 239) {
-                                self.scanline = 241;
-                                self.cycle_until_next_step += 362;
-                            } else {
-                                self.scanline += 1;
-                                self.cycle_until_next_step += 20;
-                            }
-                            self.dot = 1;
-                        },
-                        else => unreachable,
-                    },
-                    // vblank
-                    241 => {
-                        self.status.vblank = 1;
-                        self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
-
-                        self.scanline = 261;
-                        self.cycle_until_next_step += 341 * 20;
-                    },
-                    // pre-render
-                    261 => {
-                        self.status.vblank = 0;
-                        self.status.sprite_0_hit = 0;
-                        self.status.sprite_overflow = 0;
-                        self.cpu.set_nmi(0);
-                        if (self.renderingEnabled()) {
-                            self.v.coarse_y_scroll = self.t.coarse_y_scroll;
-                            self.v.fine_y_scroll = self.t.fine_y_scroll;
-                            self.fetch2Tiles();
-                        }
-
-                        self.scanline = 0;
-                        self.dot = 1;
-                        self.cycle_until_next_step += if (self.is_odd_frame) 4 else 5;
-                        self.is_odd_frame = !self.is_odd_frame;
-                    },
-                    else => unreachable,
-                }
-            }
-        }
     };
 }
 
-const TestNes = struct {
-    const Attribute = packed struct(u8) {
-        top_left: u2 = 0,
-        top_right: u2 = 0,
-        bottom_left: u2 = 0,
-        bottom_right: u2 = 0,
-    };
+const TestSystem = struct {
+    const Frontend = struct {
+        palette: [64]u8 = std.simd.iota(u8, 64),
+        frame: [240][256]u8 = @splat(@splat(0)),
 
-    const TestBus = struct {
-        pub fn ppu_read(_: *TestBus, address: u16) u8 {
-            std.log.debug("PPU READ @{x:04}", .{address});
-            switch (address) {
-                0x0000...0x1FFF => {
-                    const tile: u9 = @truncate(address / 16);
-                    const row: u3 = @truncate(address);
-                    const lsb, const msb = getPattern(tile, row);
-                    std.log.debug("PPU READ pattern tile={d}, row={d}, msb={x:02}, lsb={x:02}", .{ tile, row, msb, lsb });
-                    return if (address & 0x8 == 0) lsb else msb;
-                },
-                0x2000...0x23BF, 0x2400...0x27BF => {
-                    const row = (address & 0x3BF) / 32;
-                    const col = address & 0x1F;
-                    std.log.debug("PPU READ nametable row={d}, col={d}, val={d}", .{ row, col, nametable[row][col] });
-                    return nametable[row][col];
-                },
-                0x23C0...0x23FF, 0x27C0...0x27FF => {
-                    const row = (address & 0x38) >> 3;
-                    const col = address & 0x3;
-                    std.log.debug("PPU READ attribute row={d}, col={d}, val={any}", .{ row, col, attribute_table[row][col] });
-                    return @as(u8, @bitCast(attribute_table[row][col]));
-                },
-                else => unreachable,
-            }
+        fn draw(self: *Frontend, y: u8, scanline: [256]u8) void {
+            self.frame[y] = scanline;
         }
     };
-    const TestCpu = struct {
-        nmi: u1 = 0,
-        pub fn set_nmi(self: *TestCpu, nmi: u1) void {
-            self.nmi = nmi;
+
+    const Bus = struct {
+        chr: [0x2000]u8 = @splat(0),
+        nametable: [0x400]u8 = @splat(0),
+
+        pub fn ppu_read(self: *Bus, address: u16) u8 {
+            return switch (address) {
+                0x0000...0x1FFF => self.chr[address],
+                else => self.nametable[address & 0x3FF],
+            };
         }
     };
-    const TestPPU = PPU(TestBus, TestCpu, u8);
 
-    fn draw(y: u8, scanline: [256]u8) void {
-        std.debug.print("{s}\n", .{scanline});
-        @memcpy(&frame_buffer[y], &scanline);
-    }
-
-    fn printFrameBuffer(x: u16, y: u16, w: u16, h: u16) void {
-        for (y..y + h) |i| {
-            std.debug.print("{s}\n", .{frame_buffer[i][x .. x + w]});
-        }
-    }
-
-    fn clearFrameBuffer() void {
-        for (0..240) |i| {
-            // that's the '?' character
-            @memset(&frame_buffer[i], 63);
-        }
-    }
-
-    /// generate a unique pattern for the given tile and row.
-    /// returns a MSB, LSB tuple with:
-    /// MSB = 0AAAA000
-    /// where AAAA is the column in the pattern table (0 - 15)
-    /// LSB = PBBBBCCC
-    /// where P is the tile plane, BBBB is the row in the pattern table and CCC is the row in the pattern.
-    fn getPattern(tile: u9, row: u3) [2]u8 {
-        const table_col: u8 = @truncate(tile & 0x0F);
-        const table_row: u8 = @truncate((tile & 0xF0) >> 4);
-        const plane: u8 = @truncate((tile & 0x100) >> 8);
-        const msb = table_row << 3;
-        const lsb = plane << 7 | table_col << 3 | row;
-        return .{ lsb, msb };
-    }
-
-    fn setPalette(palette: u8, colors: [4]u6) void {
-        @memcpy(ppu.palette[palette * 4 .. (palette + 1) * 4], &colors);
-    }
-
-    fn renderOneFrame() void {
-        for (0..2) |_| {
-            ppu.tick2(340);
-        }
-    }
-
-    var frame_buffer: [240][256]u8 = undefined;
-    var nametable: [30][32]u8 = @splat(@splat(0));
-    var attribute_table: [8][8]Attribute = @splat(@splat(.{}));
-    const system_palette: [64]u8 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!?".*;
-    var cpu = TestCpu{};
-    var bus = TestBus{};
-    var ppu = TestPPU{
-        .draw = draw,
-        .bus = &bus,
-        .cpu = &cpu,
-        .system_palette = system_palette,
+    const Cpu = struct {
+        pub fn set_nmi(_: *Cpu, _: u1) void {}
     };
+
+    const transparent_tile = 0;
+    const opaque_tile = 1;
+    const backdrop_color = 0x0F;
+    const background_color = 0x01;
+    const sprite_colors = [_]u6{ 0x21, 0x22 };
+
+    frontend: Frontend = .{},
+    bus: Bus = .{},
+    cpu: Cpu = .{},
+    oam: [256]u8 = @splat(0xFF),
+    ppu: PPU(Bus, Cpu, Frontend) = undefined,
+
+    fn init(self: *TestSystem) void {
+        self.* = .{};
+        self.ppu = .{ .frontend = &self.frontend, .bus = &self.bus, .cpu = &self.cpu };
+        @memset(self.bus.chr[opaque_tile * 16 ..][0..8], 0xFF);
+        self.ppu.palette[0] = backdrop_color;
+        self.ppu.palette[1] = background_color;
+        for (sprite_colors, 0..) |color, palette| self.ppu.palette[0x11 + palette * 4] = color;
+        self.ppu.write_u8(0x2001, @bitCast(PPUMASK{
+            .show_background_in_leftmost_8_pixels = true,
+            .show_sprite_in_leftmost_8_pixels = true,
+            .enable_backgroud_rendering = true,
+            .enable_sprite_rendering = true,
+        }));
+    }
+
+    fn fillBackgroundTiles(self: *TestSystem, tile_x: usize, tile_y: usize, width: usize, height: usize) void {
+        for (tile_y..tile_y + height) |row| {
+            @memset(self.bus.nametable[row * 32 + tile_x ..][0..width], opaque_tile);
+        }
+    }
+
+    fn setSprite(self: *TestSystem, oam_index: usize, x: u8, y: u8, attribute: Sprite.Attribute) void {
+        const sprite = Sprite{ .x = x, .y = y, .tile = @bitCast(@as(u8, opaque_tile)), .attribue = attribute };
+        self.oam[oam_index * 4 ..][0..4].* = @bitCast(sprite);
+    }
+
+    /// Returns the first scanline after which sprite 0 hit is set, or null.
+    fn renderFrame(self: *TestSystem) ?u16 {
+        self.ppu.dmaCopy(&self.oam);
+        var sprite_0_hit_scanline: ?u16 = null;
+        while (true) {
+            const scanline = self.ppu.scanline;
+            _, const is_end_of_frame = self.ppu.progress();
+            if (is_end_of_frame) return sprite_0_hit_scanline;
+            if (sprite_0_hit_scanline == null and self.ppu.status.sprite_0_hit == 1) sprite_0_hit_scanline = scanline;
+        }
+    }
 };
 
-test "simple render" {
-    TestNes.clearFrameBuffer();
-    TestNes.setPalette(0, .{ 0, 1, 2, 3 });
-    TestNes.setPalette(3, .{ 10, 11, 12, 13 });
-    TestNes.ppu.write_u8(0x2000, @bitCast(PPUCTRL{
-        .background_pattern_table_address = 1,
-        .vram_address_increment = 0,
-    }));
-    TestNes.ppu.write_u8(0x2001, @bitCast(PPUMASK{
+test "sprite 0 hit is set on the first scanline where sprite 0 overlaps an opaque background pixel" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 5, 1, 1);
+    system.setSprite(0, 84, 35, .{});
+
+    try std.testing.expectEqual(@as(?u16, 40), system.renderFrame());
+}
+
+test "sprite 0 hit is not set over a transparent background" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 5, 1, 1);
+    system.setSprite(0, 120, 35, .{});
+    system.setSprite(1, 84, 35, .{});
+
+    try std.testing.expectEqual(@as(?u16, null), system.renderFrame());
+}
+
+test "sprite 0 hit is not set at x=255" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(31, 5, 1, 1);
+    system.setSprite(0, 255, 40, .{});
+
+    try std.testing.expectEqual(@as(?u16, null), system.renderFrame());
+}
+
+test "sprite 0 hit is not set in the leftmost 8 pixels when they are clipped" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.ppu.write_u8(0x2001, @bitCast(PPUMASK{
         .show_background_in_leftmost_8_pixels = true,
         .enable_backgroud_rendering = true,
         .enable_sprite_rendering = true,
     }));
-    TestNes.ppu.write_u8(0x2005, @bitCast(PPUSCROLL{
-        .coarse_scroll = 1,
-        .fine_scroll = 2,
-    }));
+    system.fillBackgroundTiles(0, 5, 1, 1);
+    system.setSprite(0, 0, 40, .{});
 
-    var p: u8 = 0;
-    for (0..30) |i| {
-        for (0..32) |j| {
-            TestNes.nametable[i][j] = p;
-            p +%= 1;
-        }
-    }
-    TestNes.attribute_table[0][0] = .{ .top_left = 0, .top_right = 0 };
-    TestNes.renderOneFrame();
-    // ppu.tick2(340);
-    //ppu.tick2(340);
-    TestNes.printFrameBuffer(64, 200, 64, 8);
+    try std.testing.expectEqual(@as(?u16, null), system.renderFrame());
+}
+
+test "sprite 0 hit is not set when background rendering is disabled" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.ppu.write_u8(0x2001, @bitCast(PPUMASK{ .enable_sprite_rendering = true }));
+    system.fillBackgroundTiles(10, 5, 1, 1);
+    system.setSprite(0, 80, 40, .{});
+
+    try std.testing.expectEqual(@as(?u16, null), system.renderFrame());
+    try std.testing.expectEqual(TestSystem.sprite_colors[0], system.frontend.frame[41][80]);
+}
+
+test "sprites are drawn one scanline below their OAM Y" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.setSprite(0, 20, 30, .{});
+    _ = system.renderFrame();
+
+    const frame = &system.frontend.frame;
+    try std.testing.expectEqual(TestSystem.backdrop_color, frame[30][20]);
+    try std.testing.expectEqual(TestSystem.sprite_colors[0], frame[31][20]);
+    try std.testing.expectEqual(TestSystem.sprite_colors[0], frame[38][27]);
+    try std.testing.expectEqual(TestSystem.backdrop_color, frame[39][20]);
+    try std.testing.expectEqual(TestSystem.backdrop_color, frame[31][28]);
+}
+
+test "behind-background sprite is hidden by opaque background and still hides higher OAM index sprites" {
+    var system: TestSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 5, 1, 1);
+    system.setSprite(0, 76, 39, .{ .priority = 1 });
+    system.setSprite(1, 76, 39, .{ .palette = 1 });
+    _ = system.renderFrame();
+
+    const scanline = &system.frontend.frame[40];
+    try std.testing.expectEqual(TestSystem.sprite_colors[0], scanline[76]);
+    try std.testing.expectEqual(TestSystem.background_color, scanline[80]);
+}
+
+test "only the first 8 sprites of a scanline are drawn and overflow is flagged" {
+    var system: TestSystem = undefined;
+    system.init();
+    for (0..9) |i| system.setSprite(i, @intCast(i * 8), 39, .{});
+    _ = system.renderFrame();
+
+    const scanline = &system.frontend.frame[40];
+    try std.testing.expectEqual(TestSystem.sprite_colors[0], scanline[63]);
+    try std.testing.expectEqual(TestSystem.backdrop_color, scanline[64]);
+    try std.testing.expectEqual(@as(u1, 1), system.ppu.status.sprite_overflow);
 }
