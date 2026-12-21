@@ -86,10 +86,8 @@ const VRAMADDR = packed struct(u16) {
     }
 };
 
-// This is not accurate. It actually is 113+2/3 but I don't think this
-// will have any visible impact on the vast majority of games.
-// A total frame is now 29,606 CPU cycles instead of the actual 29,780.5.
-const cpu_cycles_per_scanline = 113;
+pub const dots_per_cpu_cycle = 3;
+const dots_per_scanline = 341;
 
 pub fn PPU(
     comptime Bus: type,
@@ -132,6 +130,7 @@ pub fn PPU(
 
         scanline: u16 = 261,
         dot: u16 = 0,
+        odd_frame: bool = false,
 
         pattern_base_address: u16 = 0,
 
@@ -454,7 +453,7 @@ pub fn PPU(
             }
         }
 
-        // make as much progress as possible and returns the number of CPU cycles it took.
+        /// Advances by one or more scanlines. Returns the PPU dots they take and whether the frame ended.
         pub fn progress(self: *Self) std.meta.Tuple(&.{ u16, bool }) {
             switch (self.scanline) {
                 // visible scanlines
@@ -472,7 +471,7 @@ pub fn PPU(
                     }
 
                     self.scanline += 1;
-                    return .{ cpu_cycles_per_scanline, false };
+                    return .{ dots_per_scanline, false };
                 },
                 // vblank
                 240 => {
@@ -481,7 +480,8 @@ pub fn PPU(
                     self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
 
                     self.scanline = 261;
-                    return .{ 21 * cpu_cycles_per_scanline, true };
+                    self.odd_frame = !self.odd_frame;
+                    return .{ 21 * dots_per_scanline, true };
                 },
                 // pre-render
                 261 => {
@@ -494,7 +494,8 @@ pub fn PPU(
                         self.v.fine_y_scroll = self.t.fine_y_scroll;
                     }
                     self.scanline = 0;
-                    return .{ cpu_cycles_per_scanline, false };
+                    const skips_last_dot = self.odd_frame and self.renderingEnabled();
+                    return .{ dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), false };
                 },
                 else => unreachable,
             }

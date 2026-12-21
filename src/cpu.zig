@@ -386,14 +386,6 @@ pub fn Nes6502(comptime Bus: type) type {
             }
         }
 
-        pub fn progress(self: *Self, min_cpu_cycles: u32) u32 {
-            var consumed_cycles: u32 = 0;
-            while (consumed_cycles < min_cpu_cycles) {
-                consumed_cycles += self.execute_next_op();
-            }
-            return consumed_cycles;
-        }
-
         fn op_nop(self: *Self, op_code: u8) u8 {
             if (op_table[op_code].@"1" != null) {
                 const operand = self.fetch_operand(op_table[op_code]);

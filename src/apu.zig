@@ -106,6 +106,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         cpu: *Cpu,
         frontend: *Frontend,
+        elapsed_cycles: u64 = 0,
         ticks_before_next_sample: f32 = ticks_between_sample / 2.0,
 
         pub fn init(self: *Self, bus: *Bus) void {
@@ -291,10 +292,13 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             return @truncate(square_output + (417 * tnd / (243 + tnd)));
         }
 
-        // This needs to be called every CPU cycle.
-        pub fn tick(self: *Self) void {
+        pub fn run(self: *Self, cpu_cycles: u32) void {
+            self.elapsed_cycles += cpu_cycles;
+            for (0..cpu_cycles) |_| self.tick();
+        }
+
+        fn tick(self: *Self) void {
             self.triangle.tick();
-            // every 2 ticks, call tick on each channel
             if (self.sequence_tick % 2 == 0) {
                 self.clock_all_channels();
             }

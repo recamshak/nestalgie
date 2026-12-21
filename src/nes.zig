@@ -2,9 +2,12 @@ const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
+const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
 const APU = @import("./apu.zig").APU;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
+
+const oam_dma_cycles: u32 = 513;
 
 pub fn Nes(comptime Frontend: type) type {
     comptime frontend_contract.assertValid(Frontend);
@@ -21,8 +24,10 @@ pub fn Nes(comptime Frontend: type) type {
         cartridge: Cartridge,
 
         internal_ram: [2048]u8 = @splat(0),
-        // Additional cycles from a DMA write
-        additional_cycles: u16 = 0,
+        oam_dma_pending: bool = false,
+        total_cpu_cycles: u64 = 0,
+        /// PPU dots the CPU has run beyond the PPU. It carries into the next frame.
+        cpu_lead_dots: u32 = 0,
 
         pub inline fn read_u8(self: *Self, address: u16) u8 {
             return switch (address & 0xE000) {
@@ -68,7 +73,7 @@ pub fn Nes(comptime Frontend: type) type {
                         const base_address = @as(u16, value) << 8;
                         const p = self.getPointer(base_address);
                         self.ppu.dmaCopy(p);
-                        self.additional_cycles = 512;
+                        self.oam_dma_pending = true;
                     },
                     0x4015 => self.apu.write_status(@bitCast(value)),
                     0x4016 => self.controller.latch(self.frontend.fetchController1()),
@@ -117,74 +122,46 @@ pub fn Nes(comptime Frontend: type) type {
 
         pub fn run_one_frame(self: *Self) void {
             var end_of_frame = false;
-            var cpu_cycle_drift: u32 = 0;
             while (!end_of_frame) {
-                const ppu_cpu_cycle, end_of_frame = self.ppu.progress();
-                const cpu_cycle_budget = ppu_cpu_cycle - cpu_cycle_drift;
-                const actual_cpu_cycle = self.cpu.progress(cpu_cycle_budget);
-                for (0..actual_cpu_cycle) |_| self.apu.tick();
-                cpu_cycle_drift = actual_cpu_cycle - cpu_cycle_budget;
+                const ppu_dots, end_of_frame = self.ppu.progress();
+                while (self.cpu_lead_dots < ppu_dots) {
+                    const cpu_cycles = self.stepCpu();
+                    self.apu.run(cpu_cycles);
+                    self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
+                }
+                self.cpu_lead_dots -= ppu_dots;
             }
             self.apu.newFrame();
+        }
+
+        /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
+        pub fn stepCpu(self: *Self) u32 {
+            var cycles: u32 = self.cpu.execute_next_op();
+            if (self.oam_dma_pending) {
+                self.oam_dma_pending = false;
+                // The DMA waits one extra cycle to start on an even (get) cycle.
+                const starts_on_odd_cycle = (self.total_cpu_cycles + cycles) % 2 == 1;
+                cycles += oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
+            }
+            self.total_cpu_cycles += cycles;
+            return cycles;
         }
     };
 }
 
-const TestFrontend = struct {
-    palette: [64]u8 = std.simd.iota(u8, 64),
-    controller1: Controller.Status = .{},
-    audio_sample_count: usize = 0,
-
-    pub fn draw(_: *TestFrontend, _: u8, _: [256]u8) void {}
-
-    pub fn queueAudioSample(self: *TestFrontend, _: u8) void {
-        self.audio_sample_count += 1;
-    }
-
-    pub fn fetchController1(self: *TestFrontend) Controller.Status {
-        return self.controller1;
-    }
-};
-
-const prg_bank_size: usize = 16 * 1024;
-const program_address = 0xC100;
-
-/// Builds an iNES image with CHR-RAM whose PRG banks start with their own index.
-/// `program` runs from `program_address` in the last bank and must end in a loop.
-fn buildTestRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []const u8) [16 + prg_bank_count * prg_bank_size]u8 {
-    var rom: [16 + prg_bank_count * prg_bank_size]u8 = @splat(0);
-    rom[0..4].* = "NES\x1A".*;
-    rom[4] = prg_bank_count;
-    rom[6] = (mapper_id & 0x0F) << 4;
-    rom[7] = mapper_id & 0xF0;
-    const prg_rom = rom[16..];
-    for (0..prg_bank_count) |bank| prg_rom[bank * prg_bank_size] = @intCast(bank);
-    const last_bank = prg_rom[(prg_bank_count - 1) * prg_bank_size ..];
-    @memcpy(last_bank[program_address & 0x3FFF ..][0..program.len], program);
-    std.mem.writeInt(u16, last_bank[0x3FFC..0x3FFE], program_address, .little);
-    return rom;
-}
-
-const TestSystem = struct {
-    frontend: TestFrontend = .{},
-    cartridge_memory: Cartridge.Memory = .{},
-    nes: Nes(TestFrontend) = undefined,
-
-    fn init(self: *TestSystem, rom: []const u8) !void {
-        self.* = .{};
-        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory));
-    }
-};
+const test_harness = @import("./test_harness.zig");
+const buildRom = test_harness.buildRom;
+const HeadlessNes = test_harness.HeadlessNes;
 
 test "controller input and audio samples are routed through the frontend" {
-    const rom = buildTestRom(0, 1, &.{
+    const rom = buildRom(0, 1, &.{
         0xA9, 0x01, 0x8D, 0x16, 0x40, // LDA #1; STA $4016
         0xA9, 0x00, 0x8D, 0x16, 0x40, // LDA #0; STA $4016
         0xAD, 0x16, 0x40, 0x85, 0x00, // LDA $4016; STA $00
         0xAD, 0x16, 0x40, 0x85, 0x01, // LDA $4016; STA $01
         0x4C, 0x14, 0xC1, // JMP *
     });
-    var system: TestSystem = undefined;
+    var system: HeadlessNes = undefined;
     try system.init(&rom);
     system.frontend.controller1 = .{ .a = 1 };
 
@@ -196,12 +173,12 @@ test "controller input and audio samples are routed through the frontend" {
 }
 
 test "UxROM switches PRG banks of a read-only ROM" {
-    const rom = buildTestRom(2, 4, &.{
+    const rom = buildRom(2, 4, &.{
         0xA9, 0x02, 0x8D, 0x00, 0x80, // LDA #2; STA $8000
         0xAD, 0x00, 0x80, 0x85, 0x00, // LDA $8000; STA $00
         0x4C, 0x0A, 0xC1, // JMP *
     });
-    var system: TestSystem = undefined;
+    var system: HeadlessNes = undefined;
     try system.init(&rom);
 
     system.nes.run_one_frame();
@@ -210,12 +187,12 @@ test "UxROM switches PRG banks of a read-only ROM" {
 }
 
 test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
-    const rom = buildTestRom(0, 1, &.{
+    const rom = buildRom(0, 1, &.{
         0xA9, 0x00, 0x8D, 0x06, 0x20, 0x8D, 0x06, 0x20, // LDA #0; STA $2006; STA $2006
         0xA9, 0x5A, 0x8D, 0x07, 0x20, // LDA #$5A; STA $2007
         0x4C, 0x0D, 0xC1, // JMP *
     });
-    var system: TestSystem = undefined;
+    var system: HeadlessNes = undefined;
     try system.init(&rom);
 
     system.nes.run_one_frame();
@@ -224,14 +201,77 @@ test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
 }
 
 test "a ROM without PRG-ROM is rejected" {
-    var rom = buildTestRom(0, 1, &.{0x4C});
+    var rom = buildRom(0, 1, &.{0x4C});
     rom[4] = 0;
     var memory: Cartridge.Memory = .{};
     try std.testing.expectError(error.MissingPrgRom, Cartridge.load(&rom, &memory));
 }
 
 test "a ROM shorter than its header declares is rejected" {
-    const rom = buildTestRom(0, 1, &.{0x4C});
+    const rom = buildRom(0, 1, &.{0x4C});
     var memory: Cartridge.Memory = .{};
     try std.testing.expectError(error.TruncatedRom, Cartridge.load(rom[0 .. rom.len - 1], &memory));
+}
+
+const ntsc_cpu_cycles_per_frame = 29780.5;
+const ntsc_cpu_cycles_per_frame_without_rendering = 341.0 * 262.0 / @as(f64, dots_per_cpu_cycle);
+
+/// Runs `frame_count` frames and returns the CPU cycles the APU received, net of
+/// the cycles the CPU ran ahead of the PPU at the end of the last frame.
+fn apuCyclesOverFrames(program: []const u8, frame_count: u32) !f64 {
+    const rom = buildRom(0, 1, program);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..frame_count) |_| system.nes.run_one_frame();
+    const cpu_lead_cycles = @as(f64, @floatFromInt(system.nes.cpu_lead_dots)) / dots_per_cpu_cycle;
+    return @as(f64, @floatFromInt(system.nes.apu.elapsed_cycles)) - cpu_lead_cycles;
+}
+
+const enable_background = [_]u8{ 0xA9, 0x08, 0x8D, 0x01, 0x20 }; // LDA #$08; STA $2001
+
+test "with rendering enabled the APU receives 29780.5 CPU cycles per frame" {
+    const frame_count = 60;
+    const cycles = try apuCyclesOverFrames(&enable_background ++ [_]u8{
+        0x4C, 0x05, 0xC1, // JMP *
+    }, frame_count);
+    try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame, cycles, 1);
+}
+
+test "with repeated OAM DMA the APU receives 29780.5 CPU cycles per frame" {
+    const frame_count = 60;
+    const cycles = try apuCyclesOverFrames(&enable_background ++ [_]u8{
+        0xA9, 0x02, 0x8D, 0x14, 0x40, // LDA #$02; STA $4014
+        0x4C, 0x05, 0xC1, // JMP $C105
+    }, frame_count);
+    try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame, cycles, 1);
+}
+
+test "with rendering disabled every frame lasts 341 x 262 PPU dots" {
+    const frame_count = 60;
+    const cycles = try apuCyclesOverFrames(&.{
+        0x4C, 0x00, 0xC1, // JMP *
+    }, frame_count);
+    try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame_without_rendering, cycles, 1);
+}
+
+/// Runs the two instructions of `program` and returns the cycles they took, OAM DMA included.
+fn cyclesOfTwoInstructions(program: []const u8) !u32 {
+    const rom = buildRom(0, 1, program);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    return system.nes.stepCpu() + system.nes.stepCpu();
+}
+
+test "OAM DMA starting on an even CPU cycle takes 513 cycles" {
+    const cycles = try cyclesOfTwoInstructions(&.{
+        0xA9, 0x02, 0x8D, 0x14, 0x40, // LDA #$02; STA $4014
+    });
+    try std.testing.expectEqual(2 + 4 + 513, cycles);
+}
+
+test "OAM DMA starting on an odd CPU cycle takes 514 cycles" {
+    const cycles = try cyclesOfTwoInstructions(&.{
+        0xA5, 0x00, 0x8D, 0x14, 0x40, // LDA $00; STA $4014
+    });
+    try std.testing.expectEqual(3 + 4 + 514, cycles);
 }
