@@ -10,12 +10,11 @@ pub const Status = packed struct(u8) {
     right: u1 = 0,
 };
 
-fetch: *const fn () Status,
 shift_register: u8 = 0,
 
 // $4016 write
-pub fn write(self: *Self, _: u8) void {
-    self.shift_register = @bitCast(self.fetch());
+pub fn latch(self: *Self, controller1: Status) void {
+    self.shift_register = @bitCast(controller1);
 }
 
 // $4016 read

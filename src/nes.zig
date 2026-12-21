@@ -9,9 +9,9 @@ pub fn Nes(comptime Frontend: type) type {
     return struct {
         const Self = @This();
         const Cpu = CPU.Nes6502(Self);
-        const Apu = APU(Cpu, Self);
+        const Apu = APU(Cpu, Self, Frontend);
 
-        allocator: std.mem.Allocator,
+        frontend: *Frontend,
         cpu: Cpu,
         ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
@@ -35,7 +35,7 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        pub inline fn getPointer(self: *Self, address: u16) [*]u8 {
+        pub inline fn getPointer(self: *Self, address: u16) [*]const u8 {
             return switch (address & 0xE000) {
                 0x0000 => return self.internal_ram[address & 0x07FF ..].ptr,
                 0x2000, 0x4000 => @panic("Cannot get pointer"),
@@ -69,7 +69,7 @@ pub fn Nes(comptime Frontend: type) type {
                         self.additional_cycles = 512;
                     },
                     0x4015 => self.apu.write_status(@bitCast(value)),
-                    0x4016 => self.controller.write(value),
+                    0x4016 => self.controller.latch(self.frontend.fetchController1()),
                     else => {},
                 },
                 else => self.cartridge.write_u8(address, value),
@@ -90,39 +90,27 @@ pub fn Nes(comptime Frontend: type) type {
             }
         }
 
-        pub fn create(
-            allocator: std.mem.Allocator,
-            frontend: *Frontend,
-            sampleHandler: *const fn (sample: u8) void,
-            fetch_controller1: *const fn () Controller.Status,
-            cartridge: Cartridge,
-        ) !*Self {
-            var nes = try allocator.create(Self);
-            nes.* = .{
-                .cpu = Cpu{ .bus = nes },
+        /// Initializes in place because components keep pointers into `self`.
+        pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge) void {
+            self.* = .{
+                .frontend = frontend,
+                .cpu = Cpu{ .bus = self },
                 .ppu = PPU(Self, Cpu, Frontend){
-                    .cpu = &nes.cpu,
-                    //.draw = draw,
+                    .cpu = &self.cpu,
                     .frontend = frontend,
-                    .bus = nes,
+                    .bus = self,
                 },
                 .apu = Apu{
-                    .cpu = &nes.cpu,
-                    .sample_handler = sampleHandler,
+                    .cpu = &self.cpu,
+                    .frontend = frontend,
                 },
-                .controller = .{ .fetch = fetch_controller1 },
+                .controller = .{},
                 .cartridge = cartridge,
-                .allocator = allocator,
             };
-            nes.apu.init(nes);
-            const pc_lo = @as(u16, nes.read_u8(0xfffc));
-            const pc_hi = @as(u16, nes.read_u8(0xfffd));
-            nes.cpu.pc = (pc_hi << 8) | pc_lo;
-            return nes;
-        }
-
-        pub fn deinit(self: *Self) void {
-            self.allocator.destroy(self);
+            self.apu.init(self);
+            const pc_lo = @as(u16, self.read_u8(0xfffc));
+            const pc_hi = @as(u16, self.read_u8(0xfffd));
+            self.cpu.pc = (pc_hi << 8) | pc_lo;
         }
 
         pub fn run_one_frame(self: *Self) void {
@@ -138,4 +126,110 @@ pub fn Nes(comptime Frontend: type) type {
             self.apu.newFrame();
         }
     };
+}
+
+const TestFrontend = struct {
+    palette: [64]u8 = std.simd.iota(u8, 64),
+    controller1: Controller.Status = .{},
+    audio_sample_count: usize = 0,
+
+    pub fn draw(_: *TestFrontend, _: u8, _: [256]u8) void {}
+
+    pub fn queueAudioSample(self: *TestFrontend, _: u8) void {
+        self.audio_sample_count += 1;
+    }
+
+    pub fn fetchController1(self: *TestFrontend) Controller.Status {
+        return self.controller1;
+    }
+};
+
+const prg_bank_size: usize = 16 * 1024;
+const program_address = 0xC100;
+
+/// Builds an iNES image with CHR-RAM whose PRG banks start with their own index.
+/// `program` runs from `program_address` in the last bank and must end in a loop.
+fn buildTestRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []const u8) [16 + prg_bank_count * prg_bank_size]u8 {
+    var rom: [16 + prg_bank_count * prg_bank_size]u8 = @splat(0);
+    rom[0..4].* = "NES\x1A".*;
+    rom[4] = prg_bank_count;
+    rom[6] = (mapper_id & 0x0F) << 4;
+    rom[7] = mapper_id & 0xF0;
+    const prg_rom = rom[16..];
+    for (0..prg_bank_count) |bank| prg_rom[bank * prg_bank_size] = @intCast(bank);
+    const last_bank = prg_rom[(prg_bank_count - 1) * prg_bank_size ..];
+    @memcpy(last_bank[program_address & 0x3FFF ..][0..program.len], program);
+    std.mem.writeInt(u16, last_bank[0x3FFC..0x3FFE], program_address, .little);
+    return rom;
+}
+
+const TestSystem = struct {
+    frontend: TestFrontend = .{},
+    cartridge_memory: Cartridge.Memory = .{},
+    nes: Nes(TestFrontend) = undefined,
+
+    fn init(self: *TestSystem, rom: []const u8) !void {
+        self.* = .{};
+        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory));
+    }
+};
+
+test "controller input and audio samples are routed through the frontend" {
+    const rom = buildTestRom(0, 1, &.{
+        0xA9, 0x01, 0x8D, 0x16, 0x40, // LDA #1; STA $4016
+        0xA9, 0x00, 0x8D, 0x16, 0x40, // LDA #0; STA $4016
+        0xAD, 0x16, 0x40, 0x85, 0x00, // LDA $4016; STA $00
+        0xAD, 0x16, 0x40, 0x85, 0x01, // LDA $4016; STA $01
+        0x4C, 0x14, 0xC1, // JMP *
+    });
+    var system: TestSystem = undefined;
+    try system.init(&rom);
+    system.frontend.controller1 = .{ .a = 1 };
+
+    system.nes.run_one_frame();
+
+    try std.testing.expectEqual(@as(u8, 1), system.nes.internal_ram[0]);
+    try std.testing.expectEqual(@as(u8, 0), system.nes.internal_ram[1]);
+    try std.testing.expect(system.frontend.audio_sample_count > 700);
+}
+
+test "UxROM switches PRG banks of a read-only ROM" {
+    const rom = buildTestRom(2, 4, &.{
+        0xA9, 0x02, 0x8D, 0x00, 0x80, // LDA #2; STA $8000
+        0xAD, 0x00, 0x80, 0x85, 0x00, // LDA $8000; STA $00
+        0x4C, 0x0A, 0xC1, // JMP *
+    });
+    var system: TestSystem = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame();
+
+    try std.testing.expectEqual(@as(u8, 2), system.nes.internal_ram[0]);
+}
+
+test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
+    const rom = buildTestRom(0, 1, &.{
+        0xA9, 0x00, 0x8D, 0x06, 0x20, 0x8D, 0x06, 0x20, // LDA #0; STA $2006; STA $2006
+        0xA9, 0x5A, 0x8D, 0x07, 0x20, // LDA #$5A; STA $2007
+        0x4C, 0x0D, 0xC1, // JMP *
+    });
+    var system: TestSystem = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame();
+
+    try std.testing.expectEqual(@as(u8, 0x5A), system.cartridge_memory.chr_ram[0]);
+}
+
+test "a ROM without PRG-ROM is rejected" {
+    var rom = buildTestRom(0, 1, &.{0x4C});
+    rom[4] = 0;
+    var memory: Cartridge.Memory = .{};
+    try std.testing.expectError(error.MissingPrgRom, Cartridge.load(&rom, &memory));
+}
+
+test "a ROM shorter than its header declares is rejected" {
+    const rom = buildTestRom(0, 1, &.{0x4C});
+    var memory: Cartridge.Memory = .{};
+    try std.testing.expectError(error.TruncatedRom, Cartridge.load(rom[0 .. rom.len - 1], &memory));
 }

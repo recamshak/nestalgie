@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log.scoped(.ppu);
 
 const SpriteSize = enum(u1) {
     _8x8 = 0,
@@ -203,7 +204,7 @@ pub fn PPU(
         fn fetchNametable(self: *Self) u8 {
             const address = 0x2000 | (self.v.asWord() & 0x0FFF);
             const val = self.bus.ppu_read(address);
-            std.log.debug("READ NT @{X:04}=0x{X:02}", .{ address, val });
+            log.debug("READ NT @{X:04}=0x{X:02}", .{ address, val });
             return val;
         }
 
@@ -211,14 +212,14 @@ pub fn PPU(
             const v = self.v.asWord();
             const address = 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
             const val = self.bus.ppu_read(address);
-            std.log.debug("READ AT @{X:04}=0x{X:02}", .{ address, val });
+            log.debug("READ AT @{X:04}=0x{X:02}", .{ address, val });
             return val;
         }
 
         fn fetchPattern(self: *Self, index: u8, bit_plane: u1) u8 {
             const address = self.pattern_base_address | @as(u16, index) << 4 | @as(u16, bit_plane) << 3 | self.v.fine_y_scroll;
             const val = self.bus.ppu_read(address);
-            std.log.debug("READ BG {d}-{s} @{X:04}=0x{X:02}", .{
+            log.debug("READ BG {d}-{s} @{X:04}=0x{X:02}", .{
                 index,
                 if (bit_plane == 0) "lsb" else "msb",
                 address,
@@ -410,7 +411,7 @@ pub fn PPU(
             }
         }
 
-        pub fn dmaCopy(self: *Self, data: [*]u8) void {
+        pub fn dmaCopy(self: *Self, data: [*]const u8) void {
             //std.debug.assert(data.len >= 256);
             std.debug.assert(self.oamaddr == 0);
             @memcpy(self.oamBytes()[0..], data[0..256]);

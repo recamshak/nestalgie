@@ -1,13 +1,19 @@
 const std = @import("std");
 const INes = @import("../ines.zig").INes;
+const PpuMemory = @import("ppu_memory.zig").PpuMemory;
+
+const prg_bank_size = 16 * 1024;
 
 pub const UXROM = struct {
-    prg_banks: [][]u8,
-    active_prg_bank: []u8,
-    fixed_prg_bank: []u8,
+    prg_rom: []const u8,
+    prg_bank_count: u8,
+    active_prg_bank: *const [prg_bank_size]u8,
+    fixed_prg_bank: *const [prg_bank_size]u8,
+    ppu_memory: PpuMemory,
 
-    chr_rom: []u8,
-    vram: []u8,
+    fn prgBank(self: *const UXROM, index: usize) *const [prg_bank_size]u8 {
+        return self.prg_rom[index * prg_bank_size ..][0..prg_bank_size];
+    }
 
     pub inline fn read_u8(self: *UXROM, address: u16) u8 {
         return if (address & 0x4000 == 0)
@@ -17,45 +23,36 @@ pub const UXROM = struct {
     }
 
     pub inline fn write_u8(self: *UXROM, _: u16, value: u8) void {
-        self.active_prg_bank = self.prg_banks[value];
+        self.active_prg_bank = self.prgBank(value % self.prg_bank_count);
     }
 
-    pub inline fn ppu_ptr(self: *UXROM, address: u16) [*]u8 {
-        return switch (address & 0x2000) {
-            0x0000 => self.chr_rom[address & 0x1FFF ..].ptr,
-            0x2000 => self.vram[address & 0x07FF ..].ptr,
-            else => unreachable,
-        };
+    pub inline fn ppu_read(self: *UXROM, address: u16) u8 {
+        return self.ppu_memory.read(address);
     }
 
     pub inline fn ppu_write(self: *UXROM, address: u16, value: u8) void {
-        self.ppu_ptr(address)[0] = value;
+        self.ppu_memory.write(address, value);
     }
 
-    pub fn getPointer(self: *UXROM, address: u16) [*]u8 {
+    pub fn getPointer(self: *UXROM, address: u16) [*]const u8 {
         return switch (address & 0xC000) {
-            // switchable bank
             0x8000 => self.active_prg_bank[address & 0x3FFF ..].ptr,
-            // non-switchable bank (always the last)
             0xC000 => self.fixed_prg_bank[address & 0x3FFF ..].ptr,
             else => unreachable,
         };
     }
 
-    pub fn from_ines(allocator: std.mem.Allocator, ines: *const INes) !UXROM {
+    pub fn from_ines(ines: *const INes, ppu_memory: PpuMemory) UXROM {
         std.log.info("Header: {any}", .{ines.header});
-        const chr_rom = if (ines.chr_rom.len == 0) try allocator.alloc(u8, 8 * 1024) else ines.chr_rom;
-        const vram = try allocator.alloc(u8, 2048);
-        const banks = try allocator.alloc([]u8, ines.header.prg_rom_size);
-        for (0..ines.header.prg_rom_size) |i| {
-            banks[i] = ines.prg_rom[i * 16384 .. (i + 1) * 16384];
-        }
-        return .{
-            .prg_banks = banks,
-            .active_prg_bank = banks[0],
-            .fixed_prg_bank = banks[banks.len - 1],
-            .chr_rom = chr_rom,
-            .vram = vram,
+        var uxrom: UXROM = .{
+            .prg_rom = ines.prg_rom,
+            .prg_bank_count = ines.header.prg_rom_size,
+            .active_prg_bank = undefined,
+            .fixed_prg_bank = undefined,
+            .ppu_memory = ppu_memory,
         };
+        uxrom.active_prg_bank = uxrom.prgBank(0);
+        uxrom.fixed_prg_bank = uxrom.prgBank(uxrom.prg_bank_count - 1);
+        return uxrom;
     }
 };

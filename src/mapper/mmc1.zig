@@ -9,7 +9,7 @@ pub const MMC1 = struct {
         std.log.info("MMC1 writing {X:02} @{X:04}\n", .{ value, address });
     }
 
-    pub inline fn ppu_ptr(_: *MMC1, _: u16) *u8 {
+    pub inline fn ppu_read(_: *MMC1, _: u16) u8 {
         unreachable;
     }
 
@@ -17,7 +17,7 @@ pub const MMC1 = struct {
         std.log.info("MMC1 PPU writing {X:02} @{X:04}\n", .{ value, address });
     }
 
-    pub fn getPointer(_: *MMC1, address: u16) [*]u8 {
+    pub fn getPointer(_: *MMC1, address: u16) [*]const u8 {
         std.log.info("MMC1 get pointer @{X:04}\n", .{address});
         unreachable;
     }

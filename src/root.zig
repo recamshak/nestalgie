@@ -9,4 +9,5 @@ pub const Controller = @import("./controller.zig");
 
 test {
     _ = @import("./ppu.zig");
+    _ = @import("./nes.zig");
 }

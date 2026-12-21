@@ -86,10 +86,9 @@ const length_counters = [32]u8{
     0x20, 0x1E,
 };
 
-const sampleHandler = *const fn (sample: u8) void;
 const ticks_between_sample: f32 = (1_789_773.0 / 44_100.0) - 0.06;
 
-pub fn APU(comptime Cpu: type, comptime Bus: type) type {
+pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type {
     return struct {
         const Self = @This();
 
@@ -106,7 +105,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type) type {
         dmc: Dmc(Bus) = .{ .bus = undefined },
 
         cpu: *Cpu,
-        sample_handler: sampleHandler,
+        frontend: *Frontend,
         ticks_before_next_sample: f32 = ticks_between_sample / 2.0,
 
         pub fn init(self: *Self, bus: *Bus) void {
@@ -303,7 +302,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type) type {
             self.ticks_before_next_sample -= 1;
             if (self.ticks_before_next_sample <= 0.0) {
                 const sample = self.generate_sample();
-                self.sample_handler(sample);
+                self.frontend.queueAudioSample(sample);
                 self.ticks_before_next_sample += ticks_between_sample;
             }
 

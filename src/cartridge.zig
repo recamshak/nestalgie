@@ -1,15 +1,22 @@
+const std = @import("std");
 const NROM = @import("mapper/nrom.zig").NROM;
 const MMC1 = @import("mapper/mmc1.zig").MMC1;
 const UXROM = @import("mapper/uxrom.zig").UXROM;
-const INes = @import("ines.zig").INes;
-const std = @import("std");
+const ppu_memory = @import("mapper/ppu_memory.zig");
+const INes = @import("ines.zig");
 
-pub const CartridgeError = error{UnsupportedMapper};
+pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
 
 pub const Cartridge = union(enum) {
     nrom: NROM,
     mmc1: MMC1,
     uxrom: UXROM,
+
+    /// RAM used by the cartridge. It must outlive the `Cartridge`.
+    pub const Memory = struct {
+        chr_ram: [ppu_memory.chr_size]u8 = @splat(0),
+        vram: [ppu_memory.vram_size]u8 = @splat(0),
+    };
 
     pub fn read_u8(self: *Cartridge, address: u16) u8 {
         return switch (self.*) {
@@ -25,7 +32,7 @@ pub const Cartridge = union(enum) {
 
     pub fn ppu_read(self: *Cartridge, address: u16) u8 {
         return switch (self.*) {
-            inline else => |*m| m.ppu_ptr(address)[0],
+            inline else => |*m| m.ppu_read(address),
         };
     }
 
@@ -35,20 +42,23 @@ pub const Cartridge = union(enum) {
         }
     }
 
-    pub fn getPointer(self: *Cartridge, address: u16) [*]u8 {
+    pub fn getPointer(self: *Cartridge, address: u16) [*]const u8 {
         return switch (self.*) {
-            inline else => |*m| m.ppu_ptr(address),
+            inline else => |*m| m.getPointer(address),
         };
     }
 
-    pub fn from_ines(allocator: std.mem.Allocator, ines: *const INes) !Cartridge {
-        switch (ines.mapper_id()) {
-            0 => return .{ .nrom = try NROM.from_ines(allocator, ines) },
-            2 => return .{ .uxrom = try UXROM.from_ines(allocator, ines) },
+    /// `rom` is an iNES image. It must outlive the `Cartridge`.
+    pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
+        const ines = try INes.parse(rom);
+        const ppu = ppu_memory.PpuMemory.init(ines.chr_rom, &memory.chr_ram, &memory.vram);
+        return switch (ines.mapper_id()) {
+            0 => .{ .nrom = NROM.from_ines(&ines, ppu) },
+            2 => .{ .uxrom = UXROM.from_ines(&ines, ppu) },
             else => {
                 std.log.err("Unsupported mapper with ID: {d}", .{ines.mapper_id()});
                 return CartridgeError.UnsupportedMapper;
             },
-        }
+        };
     }
 };

@@ -53,10 +53,12 @@ const Header = packed struct(u128) {
     unused5: u8,
 };
 
+pub const ParseError = error{ TruncatedRom, MissingPrgRom };
+
 pub const INes = struct {
     header: Header,
-    prg_rom: []u8,
-    chr_rom: []u8,
+    prg_rom: []const u8,
+    chr_rom: []const u8,
 
     pub fn mapper_id(self: *const INes) u8 {
         const lo = @as(u8, self.header.flags6.mapper_number_lo);
@@ -65,16 +67,19 @@ pub const INes = struct {
     }
 };
 
-pub fn parse(bytes: []u8) !INes {
-    const header = std.mem.bytesAsValue(Header, bytes).*;
+pub fn parse(bytes: []const u8) ParseError!INes {
+    if (bytes.len < @sizeOf(Header)) return ParseError.TruncatedRom;
+    const header = std.mem.bytesAsValue(Header, bytes[0..@sizeOf(Header)]).*;
     log.info("magic number: {X}", .{header.magic_number});
     log.info("prg rom size: {d}", .{header.prg_rom_size});
     log.info("chr rom size: {d}", .{header.chr_rom_size});
     log.info("header size: {d}", .{@sizeOf(Header)});
+    if (header.prg_rom_size == 0) return ParseError.MissingPrgRom;
     const prg_rom_start = @sizeOf(Header);
     const prg_rom_end = prg_rom_start + 16384 * @as(u32, header.prg_rom_size);
     const chr_rom_start = prg_rom_end;
     const chr_rom_end = chr_rom_start + 8192 * @as(u32, header.chr_rom_size);
+    if (bytes.len < chr_rom_end) return ParseError.TruncatedRom;
 
     return .{
         .header = header,

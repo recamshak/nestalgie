@@ -5,6 +5,8 @@ const c = @cImport({
 
 const Self = @This();
 
+pub const palette = generate_palette("./2C02G_wiki.pal");
+
 pub const DisplayError = error{
     InitError,
     DrawError,
@@ -14,19 +16,18 @@ pub const DisplayError = error{
 window: ?*c.SDL_Window = undefined,
 renderer: ?*c.SDL_Renderer = undefined,
 screen_texture: ?*c.SDL_Texture = undefined,
-palette: [64]u32 = generate_palette("./2C02G_wiki.pal"),
 frame_buffer: [256 * 240]u32 = @splat(0),
 
 fn generate_palette(comptime path: []const u8) [64]u32 {
-    var palette: [64]u32 = undefined;
+    var colors: [64]u32 = undefined;
     const rgb24entries = @embedFile(path);
 
     for (0..64) |i| {
-        palette[i] = @as(u32, @intCast(rgb24entries[i * 3])) |
+        colors[i] = @as(u32, @intCast(rgb24entries[i * 3])) |
             @as(u32, @intCast(rgb24entries[(i * 3) + 1])) << 8 |
             @as(u32, @intCast(rgb24entries[(i * 3) + 2])) << 16;
     }
-    return palette;
+    return colors;
 }
 
 pub fn init() !Self {
