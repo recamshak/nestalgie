@@ -16,8 +16,8 @@ pub fn draw(self: *Self, y: u8, scanline: [256]u32) void {
     self.display.draw(y, scanline);
 }
 
-pub fn queueAudioSample(self: *Self, sample: u8) void {
-    self.audio.queueSample(sample);
+pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
+    return self.audio.swapBuffer(filled);
 }
 
 pub fn fetchController1(self: *Self) nestalgie.Controller.Status {

@@ -4,15 +4,44 @@ const Cartridge = @import("./cartridge.zig").Cartridge;
 const Controller = @import("./controller.zig");
 const Nes = @import("./nes.zig").Nes;
 
+const max_audio_buffer_len = 2048;
+
+/// Hands two alternating audio buffers to the core and keeps statistics of the samples handed over.
 pub const HeadlessFrontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     controller1: Controller.Status = .{},
-    audio_sample_count: usize = 0,
+    audio_storage: [2][max_audio_buffer_len]i16 = undefined,
+    audio_buffer_len: usize,
+    filling_buffer_index: u1 = 0,
+    handed_over_samples: SampleStats = .{},
+
+    pub const SampleStats = struct {
+        count: usize = 0,
+        sum: i64 = 0,
+        min: i16 = std.math.maxInt(i16),
+        max: i16 = std.math.minInt(i16),
+
+        fn add(self: *SampleStats, samples: []const i16) void {
+            self.count += samples.len;
+            for (samples) |sample| {
+                self.sum += sample;
+                self.min = @min(self.min, sample);
+                self.max = @max(self.max, sample);
+            }
+        }
+    };
 
     pub fn draw(_: *HeadlessFrontend, _: u8, _: [256]u8) void {}
 
-    pub fn queueAudioSample(self: *HeadlessFrontend, _: u8) void {
-        self.audio_sample_count += 1;
+    pub fn fillingAudioBuffer(self: *HeadlessFrontend) []i16 {
+        return self.audio_storage[self.filling_buffer_index][0..self.audio_buffer_len];
+    }
+
+    pub fn swapAudioBuffer(self: *HeadlessFrontend, filled: []i16) []i16 {
+        std.debug.assert(filled.ptr == self.fillingAudioBuffer().ptr and filled.len == self.audio_buffer_len);
+        self.handed_over_samples.add(filled);
+        self.filling_buffer_index +%= 1;
+        return self.fillingAudioBuffer();
     }
 
     pub fn fetchController1(self: *HeadlessFrontend) Controller.Status {
@@ -41,12 +70,30 @@ pub fn buildRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []
 
 /// A `Nes` with a headless frontend. It initializes in place because `Nes` keeps pointers into it.
 pub const HeadlessNes = struct {
-    frontend: HeadlessFrontend = .{},
+    frontend: HeadlessFrontend,
     cartridge_memory: Cartridge.Memory = .{},
     nes: Nes(HeadlessFrontend) = undefined,
 
+    pub const AudioOptions = struct {
+        sample_rate: u32 = 44_100,
+        buffer_len: usize = 256,
+    };
+
     pub fn init(self: *HeadlessNes, rom: []const u8) !void {
-        self.* = .{};
-        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory));
+        try self.initWithAudio(rom, .{});
+    }
+
+    pub fn initWithAudio(self: *HeadlessNes, rom: []const u8, audio: AudioOptions) !void {
+        std.debug.assert(audio.buffer_len <= max_audio_buffer_len);
+        self.* = .{ .frontend = .{ .audio_buffer_len = audio.buffer_len } };
+        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory), .{
+            .sample_rate = audio.sample_rate,
+            .buffer = self.frontend.fillingAudioBuffer(),
+        });
+    }
+
+    /// Samples handed over to the frontend plus those written into the buffer being filled.
+    pub fn producedSampleCount(self: *const HeadlessNes) usize {
+        return self.frontend.handed_over_samples.count + self.nes.apu.audio_buffer_fill;
     }
 };

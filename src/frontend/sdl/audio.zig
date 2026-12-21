@@ -9,15 +9,17 @@ pub const AudioError = error{
 
 const Self = @This();
 
+pub const sample_rate = 44_100;
+
 stream: *c.SDL_AudioStream = undefined,
-buffer: [32]u8 = undefined,
-buffer_index: usize = 0,
+/// `SDL_PutAudioStreamData` copies the samples, so the core refills the same buffer.
+buffer: [256]i16 = undefined,
 
 pub fn init(self: *Self) !void {
     const audio_specs = c.SDL_AudioSpec{
         .channels = 1,
-        .freq = 44100,
-        .format = c.SDL_AUDIO_U8,
+        .freq = sample_rate,
+        .format = c.SDL_AUDIO_S16,
     };
 
     if (!c.SDL_Init(c.SDL_INIT_AUDIO)) {
@@ -37,24 +39,9 @@ pub fn init(self: *Self) !void {
     }
 }
 
-pub fn queueSample(self: *Self, sample: u8) void {
-    //_ = self.log.write(&[1]u8{sample}) catch unreachable;
-    self.buffer[self.buffer_index] = sample;
-    self.buffer_index += 1;
-    if (self.buffer_index == self.buffer.len) {
-        self.flush();
+pub fn swapBuffer(self: *Self, filled: []i16) []i16 {
+    if (!c.SDL_PutAudioStreamData(self.stream, filled.ptr, @intCast(filled.len * @sizeOf(i16)))) {
+        std.log.err("Could not queue audio data: {s}", .{c.SDL_GetError()});
     }
-}
-
-pub fn flush(self: *Self) void {
-    if (self.buffer_index != 0) {
-        if (!c.SDL_PutAudioStreamData(self.stream, &self.buffer, @intCast(self.buffer_index))) {
-            std.log.err("Could flush audio data: {s}", .{c.SDL_GetError()});
-        }
-        self.buffer_index = 0;
-    }
-}
-
-pub fn clear(self: *Self) void {
-    _ = c.SDL_ClearAudioStream(self.stream);
+    return &self.buffer;
 }

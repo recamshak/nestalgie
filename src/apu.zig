@@ -86,7 +86,49 @@ const length_counters = [32]u8{
     0x20, 0x1E,
 };
 
-const ticks_between_sample: f32 = (1_789_773.0 / 44_100.0) - 0.06;
+const cpu_clock_hz: u32 = 1_789_773;
+
+/// The frontend's audio sample rate and the first buffer the APU fills.
+pub const AudioOutput = struct {
+    sample_rate: u32,
+    buffer: []i16,
+};
+
+/// Scale of the mixer tables. The unscaled `pulse_table[30] + tnd_table[202]` is about 1.0.
+const mixer_full_scale = 32767.0;
+
+/// Builds a nonlinear mixer table `numerator / (divisor / n + 100)` from https://www.nesdev.org/wiki/APU_Mixer
+fn mixerTable(comptime len: usize, comptime numerator: f64, comptime divisor: f64) [len]i32 {
+    @setEvalBranchQuota(10_000);
+    var table: [len]i32 = undefined;
+    table[0] = 0;
+    for (table[1..], 1..) |*entry, n| {
+        entry.* = @intFromFloat(@round(mixer_full_scale * numerator / (divisor / @as(f64, n) + 100.0)));
+    }
+    return table;
+}
+
+/// Indexed by `pulse1 + pulse2`.
+const pulse_table = mixerTable(31, 95.52, 8128.0);
+/// Indexed by `3 * triangle + 2 * noise + dmc`.
+const tnd_table = mixerTable(203, 163.67, 24329.0);
+
+/// Integer one-pole high-pass filter that removes the mixer's DC offset.
+const DcBlocker = struct {
+    const fraction_bits = 8;
+    /// The pole is at `1 - 2^-decay_shift`, a cutoff of `sample_rate / 1608` (27 Hz at 44.1 kHz).
+    const decay_shift = 8;
+
+    previous_input: i32,
+    /// Output with `fraction_bits` extra bits of precision.
+    output: i32 = 0,
+
+    fn filter(self: *DcBlocker, input: i32) i16 {
+        self.output += ((input - self.previous_input) << fraction_bits) - (self.output >> decay_shift);
+        self.previous_input = input;
+        return @intCast(std.math.clamp(self.output >> fraction_bits, std.math.minInt(i16), std.math.maxInt(i16)));
+    }
+};
 
 pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type {
     return struct {
@@ -107,17 +149,31 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         cpu: *Cpu,
         frontend: *Frontend,
         elapsed_cycles: u64 = 0,
-        ticks_before_next_sample: f32 = ticks_between_sample / 2.0,
 
-        pub fn init(self: *Self, bus: *Bus) void {
-            self.dmc.bus = bus;
+        sample_rate: u32,
+        /// Sum of `sample_rate` per CPU cycle, less `cpu_clock_hz` per emitted sample.
+        sample_phase: u32 = 0,
+        audio_buffer: []i16,
+        audio_buffer_fill: usize = 0,
+        dc_blocker: DcBlocker = .{ .previous_input = 0 },
+
+        pub fn init(cpu: *Cpu, bus: *Bus, frontend: *Frontend, audio: AudioOutput) Self {
+            std.debug.assert(audio.buffer.len > 0);
+            std.debug.assert(audio.sample_rate > 0 and audio.sample_rate < cpu_clock_hz);
+            var self: Self = .{
+                .cpu = cpu,
+                .frontend = frontend,
+                .dmc = .{ .bus = bus },
+                .sample_rate = audio.sample_rate,
+                .audio_buffer = audio.buffer,
+            };
+            // Priming the filter with the power-up level keeps a silent APU at exactly 0.
+            self.dc_blocker.previous_input = self.mix();
+            return self;
         }
 
         pub fn read_status(_: *Self) void {}
         pub fn write_frame_counter(_: *Self) void {}
-        pub fn newFrame(self: *Self) void {
-            self.ticks_before_next_sample = ticks_between_sample / 2.0;
-        }
 
         // 0x4000
         pub fn write_pulse1_ctrl(self: *Self, value: PulseCtrlPayload) void {
@@ -278,18 +334,21 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.noise.clockLengthCounter();
         }
 
-        pub fn generate_sample(self: *Self) u8 {
-            const square: u32 = self.pulse1.getSample() + self.pulse2.getSample();
-            const square_output: u32 = if (square == 0)
-                0
-            else
-                (244 * square) / (81 + square);
-
+        fn mix(self: *Self) i32 {
+            const pulse = self.pulse1.getSample() + self.pulse2.getSample();
             const triangle: u32 = self.triangle.getSample();
             const noise: u32 = self.noise.getSample();
-            const dmc: u32 = 0;
-            const tnd = 3 * triangle + 2 * noise + dmc;
-            return @truncate(square_output + (417 * tnd / (243 + tnd)));
+            return pulse_table[pulse] + tnd_table[3 * triangle + 2 * noise];
+        }
+
+        fn emitSample(self: *Self) void {
+            self.audio_buffer[self.audio_buffer_fill] = self.dc_blocker.filter(self.mix());
+            self.audio_buffer_fill += 1;
+            if (self.audio_buffer_fill == self.audio_buffer.len) {
+                self.audio_buffer = self.frontend.swapAudioBuffer(self.audio_buffer);
+                self.audio_buffer_fill = 0;
+                std.debug.assert(self.audio_buffer.len > 0);
+            }
         }
 
         pub fn run(self: *Self, cpu_cycles: u32) void {
@@ -303,11 +362,10 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 self.clock_all_channels();
             }
 
-            self.ticks_before_next_sample -= 1;
-            if (self.ticks_before_next_sample <= 0.0) {
-                const sample = self.generate_sample();
-                self.frontend.queueAudioSample(sample);
-                self.ticks_before_next_sample += ticks_between_sample;
+            self.sample_phase += self.sample_rate;
+            if (self.sample_phase >= cpu_clock_hz) {
+                self.sample_phase -= cpu_clock_hz;
+                self.emitSample();
             }
 
             // every 7457.5 ticks, progress the sequencer
@@ -355,4 +413,59 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             }
         }
     };
+}
+
+const test_harness = @import("./test_harness.zig");
+const buildRom = test_harness.buildRom;
+const HeadlessNes = test_harness.HeadlessNes;
+
+test "the sample count follows the sample rate exactly for any buffer size" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0x08, 0x8D, 0x01, 0x20, // LDA #$08; STA $2001
+        0x4C, 0x05, 0xC1, // JMP *
+    });
+    const frame_count = 10;
+    for ([_]u32{ 22_050, 32_000, 44_100, 48_000 }) |sample_rate| {
+        for ([_]usize{ 1, 7, 256, 735, 1000, 2048 }) |buffer_len| {
+            var system: HeadlessNes = undefined;
+            try system.initWithAudio(&rom, .{ .sample_rate = sample_rate, .buffer_len = buffer_len });
+            for (0..frame_count) |_| system.nes.run_one_frame();
+
+            const expected = sample_rate * system.nes.apu.elapsed_cycles / cpu_clock_hz;
+            try std.testing.expectEqual(expected, system.producedSampleCount());
+        }
+    }
+}
+
+test "a silent APU produces all-zero samples" {
+    const rom = buildRom(0, 1, &.{
+        0x4C, 0x00, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..10) |_| system.nes.run_one_frame();
+
+    const samples = system.frontend.handed_over_samples;
+    try std.testing.expect(samples.count > 0);
+    try std.testing.expectEqual(0, samples.min);
+    try std.testing.expectEqual(0, samples.max);
+}
+
+test "a steady pulse tone averages close to 0" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+        0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000 (50% duty, constant volume 15)
+        0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
+        0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
+        0x4C, 0x14, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..60) |_| system.nes.run_one_frame();
+
+    const samples = system.frontend.handed_over_samples;
+    const peak_to_peak = @as(i64, samples.max) - samples.min;
+    const average = @divTrunc(samples.sum, @as(i64, @intCast(samples.count)));
+    try std.testing.expect(peak_to_peak > 4000);
+    try std.testing.expect(@abs(average) * 100 < peak_to_peak);
 }

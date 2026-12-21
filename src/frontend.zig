@@ -2,7 +2,8 @@
 //!
 //! - `palette: [64]Color` maps NES color indices to the frontend's `Color`.
 //! - `draw(*Frontend, y: u8, scanline: [256]Color) void` receives each visible scanline.
-//! - `queueAudioSample(*Frontend, sample: u8) void` receives each audio sample.
+//! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
+//!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`.
 //! - `fetchController1(*Frontend) Controller.Status` returns the controller 1 buttons.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `draw`.
@@ -23,7 +24,7 @@ pub fn Color(comptime Frontend: type) type {
 pub fn assertValid(comptime Frontend: type) void {
     const C = Color(Frontend);
     expectFn(Frontend, "draw", fn (*Frontend, u8, [256]C) void, "fn draw(*Frontend, y: u8, scanline: [256]Color) void");
-    expectFn(Frontend, "queueAudioSample", fn (*Frontend, u8) void, "fn queueAudioSample(*Frontend, sample: u8) void");
+    expectFn(Frontend, "swapAudioBuffer", fn (*Frontend, []i16) []i16, "fn swapAudioBuffer(*Frontend, filled: []i16) []i16");
     expectFn(Frontend, "fetchController1", fn (*Frontend) Controller.Status, "fn fetchController1(*Frontend) Controller.Status");
 
     if (!@hasField(Frontend, "palette")) missing(Frontend, "palette: [64]Color");

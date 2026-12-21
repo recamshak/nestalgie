@@ -2,6 +2,7 @@ const std = @import("std");
 const nestalgie = @import("nestalgie");
 const Display = @import("./display.zig");
 const Frontend = @import("./frontend.zig");
+const Audio = @import("./audio.zig");
 const c = @cImport({
     @cInclude("SDL3/SDL.h");
 });
@@ -24,12 +25,14 @@ pub fn main(init: std.process.Init) !void {
     const rom = try std.Io.Dir.cwd().readFileAlloc(init.io, filepath, allocator, std.Io.Limit.limited(512 * 1024));
     defer allocator.free(rom);
 
-    nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory));
+    nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory), .{
+        .sample_rate = Audio.sample_rate,
+        .buffer = &frontend.audio.buffer,
+    });
 
     var running = true;
     while (running) {
         nes.run_one_frame();
-        frontend.audio.flush();
         frontend.display.render() catch unreachable;
 
         var event: c.SDL_Event = undefined;

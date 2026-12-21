@@ -14,15 +14,15 @@ fn discardLog(
 const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     controller1: nestalgie.Controller.Status = .{},
-    last_audio_sample: u8 = 0,
+    audio_buffer: [512]i16 = undefined,
     last_scanline: [256]u8 = @splat(0),
 
     pub fn draw(self: *Frontend, _: u8, scanline: [256]u8) void {
         self.last_scanline = scanline;
     }
 
-    pub fn queueAudioSample(self: *Frontend, sample: u8) void {
-        self.last_audio_sample = sample;
+    pub fn swapAudioBuffer(self: *Frontend, _: []i16) []i16 {
+        return &self.audio_buffer;
     }
 
     pub fn fetchController1(self: *Frontend) nestalgie.Controller.Status {
@@ -34,9 +34,9 @@ var frontend: Frontend = .{};
 var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
-export fn nestalgie_load(rom: [*]const u8, rom_len: usize) bool {
+export fn nestalgie_load(rom: [*]const u8, rom_len: usize, sample_rate: u32) bool {
     const cartridge = nestalgie.Cartridge.load(rom[0..rom_len], &cartridge_memory) catch return false;
-    nes.init(&frontend, cartridge);
+    nes.init(&frontend, cartridge, .{ .sample_rate = sample_rate, .buffer = &frontend.audio_buffer });
     return true;
 }
 

@@ -4,6 +4,7 @@ const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
 const APU = @import("./apu.zig").APU;
+const AudioOutput = @import("./apu.zig").AudioOutput;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
 
@@ -98,7 +99,7 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         /// Initializes in place because components keep pointers into `self`.
-        pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge) void {
+        pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: AudioOutput) void {
             self.* = .{
                 .frontend = frontend,
                 .cpu = Cpu{ .bus = self },
@@ -107,14 +108,10 @@ pub fn Nes(comptime Frontend: type) type {
                     .frontend = frontend,
                     .bus = self,
                 },
-                .apu = Apu{
-                    .cpu = &self.cpu,
-                    .frontend = frontend,
-                },
+                .apu = Apu.init(&self.cpu, self, frontend, audio),
                 .controller = .{},
                 .cartridge = cartridge,
             };
-            self.apu.init(self);
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));
             self.cpu.pc = (pc_hi << 8) | pc_lo;
@@ -131,7 +128,6 @@ pub fn Nes(comptime Frontend: type) type {
                 }
                 self.cpu_lead_dots -= ppu_dots;
             }
-            self.apu.newFrame();
         }
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
@@ -169,7 +165,7 @@ test "controller input and audio samples are routed through the frontend" {
 
     try std.testing.expectEqual(@as(u8, 1), system.nes.internal_ram[0]);
     try std.testing.expectEqual(@as(u8, 0), system.nes.internal_ram[1]);
-    try std.testing.expect(system.frontend.audio_sample_count > 700);
+    try std.testing.expect(system.producedSampleCount() > 700);
 }
 
 test "UxROM switches PRG banks of a read-only ROM" {

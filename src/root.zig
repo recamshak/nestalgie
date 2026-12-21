@@ -3,6 +3,7 @@ pub const NROM = @import("./mapper/nrom.zig").NROM;
 pub const CPU = @import("./cpu.zig");
 pub const PPU = @import("./ppu.zig").PPU;
 pub const APU = @import("./apu.zig").APU;
+pub const AudioOutput = @import("./apu.zig").AudioOutput;
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
@@ -10,4 +11,5 @@ pub const Controller = @import("./controller.zig");
 test {
     _ = @import("./ppu.zig");
     _ = @import("./nes.zig");
+    _ = @import("./apu.zig");
 }
