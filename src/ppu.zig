@@ -1,5 +1,6 @@
 const std = @import("std");
 const log = std.log.scoped(.ppu);
+const frontend_contract = @import("./frontend.zig");
 
 const SpriteSize = enum(u1) {
     _8x8 = 0,
@@ -85,17 +86,6 @@ const VRAMADDR = packed struct(u16) {
     }
 };
 
-fn ColorType(comptime Frontend: type) type {
-    const fn_info = @typeInfo(@TypeOf(Frontend.draw)).@"fn";
-    // The scanline argument is the *last* parameter — this works whether or not
-    // renderScanline takes a `self` / `*Frontend` as its first parameter.
-    const Scanline = fn_info.params[fn_info.params.len - 1].type.?;
-    return switch (@typeInfo(Scanline)) {
-        .array => |a| a.child,
-        else => @compileError("scanline must be an array of Color"),
-    };
-}
-
 // This is not accurate. It actually is 113+2/3 but I don't think this
 // will have any visible impact on the vast majority of games.
 // A total frame is now 29,606 CPU cycles instead of the actual 29,780.5.
@@ -108,7 +98,7 @@ pub fn PPU(
 ) type {
     return struct {
         const Self = @This();
-        const Color: type = ColorType(Frontend);
+        const Color: type = frontend_contract.Color(Frontend);
 
         /// Two horizontally adjacent tiles. Each tile has its own palette because
         /// the pair is not necessarily aligned on a 16-pixel attribute quadrant.
@@ -517,7 +507,7 @@ const TestSystem = struct {
         palette: [64]u8 = std.simd.iota(u8, 64),
         frame: [240][256]u8 = @splat(@splat(0)),
 
-        fn draw(self: *Frontend, y: u8, scanline: [256]u8) void {
+        pub fn draw(self: *Frontend, y: u8, scanline: [256]u8) void {
             self.frame[y] = scanline;
         }
     };

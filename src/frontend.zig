@@ -1,0 +1,46 @@
+//! Declarations every frontend type passed to `Nes` must provide.
+//!
+//! - `palette: [64]Color` maps NES color indices to the frontend's `Color`.
+//! - `draw(*Frontend, y: u8, scanline: [256]Color) void` receives each visible scanline.
+//! - `queueAudioSample(*Frontend, sample: u8) void` receives each audio sample.
+//! - `fetchController1(*Frontend) Controller.Status` returns the controller 1 buttons.
+//!
+//! `Color` is any type chosen by the frontend. It is inferred from `draw`.
+const std = @import("std");
+const Controller = @import("./controller.zig");
+
+pub fn Color(comptime Frontend: type) type {
+    if (!@hasDecl(Frontend, "draw")) missing(Frontend, "fn draw(*Frontend, y: u8, scanline: [256]Color) void");
+    const params = @typeInfo(@TypeOf(Frontend.draw)).@"fn".params;
+    const Scanline = params[params.len - 1].type orelse
+        @compileError(@typeName(Frontend) ++ ".draw must take a concrete [256]Color scanline");
+    return switch (@typeInfo(Scanline)) {
+        .array => |array| array.child,
+        else => @compileError(@typeName(Frontend) ++ ".draw scanline must be [256]Color, found " ++ @typeName(Scanline)),
+    };
+}
+
+pub fn assertValid(comptime Frontend: type) void {
+    const C = Color(Frontend);
+    expectFn(Frontend, "draw", fn (*Frontend, u8, [256]C) void, "fn draw(*Frontend, y: u8, scanline: [256]Color) void");
+    expectFn(Frontend, "queueAudioSample", fn (*Frontend, u8) void, "fn queueAudioSample(*Frontend, sample: u8) void");
+    expectFn(Frontend, "fetchController1", fn (*Frontend) Controller.Status, "fn fetchController1(*Frontend) Controller.Status");
+
+    if (!@hasField(Frontend, "palette")) missing(Frontend, "palette: [64]Color");
+    if (@FieldType(Frontend, "palette") != [64]C) {
+        @compileError(@typeName(Frontend) ++ ".palette must be [64]" ++ @typeName(C) ++
+            ", found " ++ @typeName(@FieldType(Frontend, "palette")));
+    }
+}
+
+fn expectFn(comptime Frontend: type, comptime name: []const u8, comptime Expected: type, comptime signature: []const u8) void {
+    if (!@hasDecl(Frontend, name)) missing(Frontend, signature);
+    const Actual = @TypeOf(@field(Frontend, name));
+    if (Actual != Expected) {
+        @compileError(@typeName(Frontend) ++ "." ++ name ++ " must be `" ++ signature ++ "`, found `" ++ @typeName(Actual) ++ "`");
+    }
+}
+
+fn missing(comptime Frontend: type, comptime declaration: []const u8) noreturn {
+    @compileError(@typeName(Frontend) ++ " is missing `" ++ declaration ++ "`");
+}

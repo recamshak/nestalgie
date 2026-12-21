@@ -4,8 +4,10 @@ const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const APU = @import("./apu.zig").APU;
 const Controller = @import("./controller.zig");
+const frontend_contract = @import("./frontend.zig");
 
 pub fn Nes(comptime Frontend: type) type {
+    comptime frontend_contract.assertValid(Frontend);
     return struct {
         const Self = @This();
         const Cpu = CPU.Nes6502(Self);
