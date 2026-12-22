@@ -36,7 +36,7 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E make_directory "${cimport_include_dir}"
     COMMAND ${CMAKE_C_COMPILER} "@${cimport_flags_file}" -DZIG_CIMPORT_BUNDLE -E -dD -o "${cimport_bundle}" "${COMPONENT_DIR}/zig_cimport.c"
     DEPENDS "${COMPONENT_DIR}/zig_cimport.c" "${cimport_flags_file}" "${SDKCONFIG_HEADER}"
-    COMMENT "Preprocessing the Zig @cImport bundle"
+    COMMENT "Preprocessing the Zig cImport bundle"
     VERBATIM
 )
 

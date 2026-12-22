@@ -36,7 +36,14 @@ pub fn build(b: *std.Build) !void {
             .{ .name = "nestalgie", .module = nestalgie },
         },
     });
-    mod.addIncludePath(cimport_include.?);
+    // `@cImport` is unsuitable here. When Zig reuses a cached `@cImport`, the library's cache manifest omits
+    // the bundle, and later sdkconfig changes leave the library stale.
+    const idf_c = b.addTranslateC(.{
+        .root_source_file = cimport_include.?.path(b, "zig_cimport_bundle.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    mod.addImport("idf_c", idf_c.createModule());
     mod.addAnonymousImport("rom", .{ .root_source_file = rom.? });
 
     const lib = b.addLibrary(.{

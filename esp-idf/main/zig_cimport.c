@@ -1,5 +1,5 @@
 /*
- * Umbrella for the Zig @cImport in src/idf.zig. Include an IDF header here to expose it to Zig.
+ * Umbrella for the C declarations in src/idf.zig. Include an IDF header here to expose it to Zig.
  *
  * CMakeLists.txt preprocesses this file with the IDF cross compiler and the component's include
  * directories and definitions into zig_cimport_bundle.h. Zig's translate-c then parses that bundle,

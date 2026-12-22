@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// Every IDF declaration comes from the bundle that `main/CMakeLists.txt` preprocesses from `main/zig_cimport.c`.
-pub const c = @cImport(@cInclude("zig_cimport_bundle.h"));
+pub const c = @import("idf_c");
 
 pub const Error = error{
     Fail,
