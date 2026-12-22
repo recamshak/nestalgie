@@ -16,7 +16,21 @@ pub const DisplayError = error{
 window: ?*c.SDL_Window = undefined,
 renderer: ?*c.SDL_Renderer = undefined,
 screen_texture: ?*c.SDL_Texture = undefined,
-frame_buffer: [256 * 240]u32 = @splat(0),
+/// Rows of `screen_texture` while it is locked. `SDL_LockTexture` exposes write-only memory.
+locked_texture: ?LockedTexture = null,
+screenshot: ScreenshotState = .idle,
+/// Receives the scanlines of the frame being captured, because locked texture memory cannot be read back.
+screenshot_frame: [height][width]u32 = undefined,
+
+const width = 256;
+const height = 240;
+
+const LockedTexture = struct {
+    pixels: [*]u8,
+    pitch: usize,
+};
+
+const ScreenshotState = enum { idle, requested, capturing };
 
 fn generate_palette(comptime path: []const u8) [64]u32 {
     var colors: [64]u32 = undefined;
@@ -48,7 +62,7 @@ pub fn init() !Self {
         std.log.err("Couldn't setup renderer: {s}", .{c.SDL_GetError()});
         return DisplayError.InitError;
     }
-    if (c.SDL_CreateTexture(display.renderer, c.SDL_PIXELFORMAT_XBGR8888, c.SDL_TEXTUREACCESS_STREAMING, 256, 240)) |texture| {
+    if (c.SDL_CreateTexture(display.renderer, c.SDL_PIXELFORMAT_XBGR8888, c.SDL_TEXTUREACCESS_STREAMING, width, height)) |texture| {
         display.screen_texture = texture;
     } else {
         std.log.err("Couldn't create screen texture: {s}", .{c.SDL_GetError()});
@@ -58,7 +72,11 @@ pub fn init() !Self {
     return display;
 }
 
-pub fn saveScreenshot(self: *Self) void {
+pub fn requestScreenshot(self: *Self) void {
+    if (self.screenshot == .idle) self.screenshot = .requested;
+}
+
+fn saveScreenshot(self: *Self) void {
     var now: c.SDL_Time = 0;
     _ = c.SDL_GetCurrentTime(&now);
     const nanoseconds_per_second = 1_000_000_000;
@@ -67,7 +85,7 @@ pub fn saveScreenshot(self: *Self) void {
         @divFloor(now, nanoseconds_per_second),
         @divFloor(@mod(now, nanoseconds_per_second), 1000),
     }) catch unreachable;
-    const surface = c.SDL_CreateSurfaceFrom(256, 240, c.SDL_PIXELFORMAT_XBGR8888, &self.frame_buffer, 256 * 4);
+    const surface = c.SDL_CreateSurfaceFrom(width, height, c.SDL_PIXELFORMAT_XBGR8888, &self.screenshot_frame, width * 4);
     defer c.SDL_DestroySurface(surface);
     if (surface == null or !c.SDL_SaveBMP(surface, filename)) {
         std.log.err("Couldn't save screenshot: {s}", .{c.SDL_GetError()});
@@ -80,12 +98,35 @@ pub fn deinit(self: *Self) void {
     c.SDL_DestroyWindow(self.window);
 }
 
-pub fn draw(self: *Self, y: u8, scanline: [256]u32) void {
-    @memcpy(self.frame_buffer[@as(usize, y) * 256 .. @as(usize, y + 1) * 256], &scanline);
+pub fn scanline(self: *Self, y: u8) *[width]u32 {
+    if (y == 0 and self.screenshot == .requested) self.screenshot = .capturing;
+    if (self.screenshot == .capturing) return &self.screenshot_frame[y];
+
+    const texture = self.locked_texture orelse self.lockTexture();
+    return @ptrCast(@alignCast(texture.pixels + @as(usize, y) * texture.pitch));
+}
+
+fn lockTexture(self: *Self) LockedTexture {
+    var pixels: ?*anyopaque = null;
+    var pitch: c_int = 0;
+    if (!c.SDL_LockTexture(self.screen_texture, null, &pixels, &pitch)) {
+        std.debug.panic("Couldn't lock screen texture: {s}", .{c.SDL_GetError()});
+    }
+    const texture = LockedTexture{ .pixels = @ptrCast(pixels.?), .pitch = @intCast(pitch) };
+    self.locked_texture = texture;
+    return texture;
 }
 
 pub fn render(self: *Self) void {
-    _ = c.SDL_UpdateTexture(self.screen_texture, null, &self.frame_buffer, 4 * 256);
+    if (self.locked_texture != null) {
+        c.SDL_UnlockTexture(self.screen_texture);
+        self.locked_texture = null;
+    }
+    if (self.screenshot == .capturing) {
+        _ = c.SDL_UpdateTexture(self.screen_texture, null, &self.screenshot_frame, width * 4);
+        self.saveScreenshot();
+        self.screenshot = .idle;
+    }
     _ = c.SDL_RenderTexture(self.renderer, self.screen_texture, null, null);
     _ = c.SDL_RenderPresent(self.renderer);
 }

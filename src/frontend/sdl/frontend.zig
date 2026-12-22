@@ -12,9 +12,11 @@ display: Display = .{},
 audio: Audio = .{},
 keyboard_state: [*c]const bool = undefined,
 
-pub fn draw(self: *Self, y: u8, scanline: [256]u32) void {
-    self.display.draw(y, scanline);
+pub fn beginScanline(self: *Self, y: u8) *[256]u32 {
+    return self.display.scanline(y);
 }
+
+pub fn endScanline(_: *Self, _: u8) void {}
 
 pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
     return self.audio.swapBuffer(filled);
@@ -25,7 +27,7 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     while (c.SDL_PollEvent(&event)) {
         switch (event.type) {
             c.SDL_EVENT_QUIT => return .stop,
-            c.SDL_EVENT_KEY_UP => if (event.key.scancode == c.SDL_SCANCODE_Y) self.display.saveScreenshot(),
+            c.SDL_EVENT_KEY_UP => if (event.key.scancode == c.SDL_SCANCODE_Y) self.display.requestScreenshot(),
             else => {},
         }
     }

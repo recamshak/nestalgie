@@ -1,7 +1,10 @@
 //! Declarations every frontend type passed to `Nes` must provide.
 //!
 //! - `palette: [64]Color` maps NES color indices to the frontend's `Color`.
-//! - `draw(*Frontend, y: u8, scanline: [256]Color) void` receives each visible scanline.
+//! - `beginScanline(*Frontend, y: u8) *[256]Color` returns the memory the PPU draws visible scanline `y` into.
+//!   The PPU writes all 256 pixels and never reads them back.
+//! - `endScanline(*Frontend, y: u8) void` runs once scanline `y` is fully written.
+//!   Every visible scanline of a frame, 0 to 239, gets one `beginScanline` and one `endScanline` in order.
 //! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
 //!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`.
 //!   A frontend paces `Nes.run` by blocking here while its audio queue is above its target fill level.
@@ -9,26 +12,32 @@
 //! - `pollInput(*Frontend) LoopControl` runs before each frame of `Nes.run`.
 //! - `presentFrame(*Frontend) void` runs after each frame of `Nes.run`.
 //!
-//! `Color` is any type chosen by the frontend. It is inferred from `draw`.
+//! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");
 const Controller = @import("./controller.zig");
 
 pub const LoopControl = enum { keep_running, stop };
 
 pub fn Color(comptime Frontend: type) type {
-    if (!@hasDecl(Frontend, "draw")) missing(Frontend, "fn draw(*Frontend, y: u8, scanline: [256]Color) void");
-    const params = @typeInfo(@TypeOf(Frontend.draw)).@"fn".params;
-    const Scanline = params[params.len - 1].type orelse
-        @compileError(@typeName(Frontend) ++ ".draw must take a concrete [256]Color scanline");
-    return switch (@typeInfo(Scanline)) {
-        .array => |array| array.child,
-        else => @compileError(@typeName(Frontend) ++ ".draw scanline must be [256]Color, found " ++ @typeName(Scanline)),
-    };
+    if (!@hasDecl(Frontend, "beginScanline")) missing(Frontend, begin_scanline_signature);
+    const Scanline = @typeInfo(@TypeOf(Frontend.beginScanline)).@"fn".return_type orelse
+        @compileError(@typeName(Frontend) ++ ".beginScanline must return a concrete *[256]Color");
+    switch (@typeInfo(Scanline)) {
+        .pointer => |pointer| if (pointer.size == .one) switch (@typeInfo(pointer.child)) {
+            .array => |array| if (array.len == 256) return array.child,
+            else => {},
+        },
+        else => {},
+    }
+    @compileError(@typeName(Frontend) ++ ".beginScanline must return *[256]Color, found " ++ @typeName(Scanline));
 }
+
+const begin_scanline_signature = "fn beginScanline(*Frontend, y: u8) *[256]Color";
 
 pub fn assertValid(comptime Frontend: type) void {
     const C = Color(Frontend);
-    expectFn(Frontend, "draw", fn (*Frontend, u8, [256]C) void, "fn draw(*Frontend, y: u8, scanline: [256]Color) void");
+    expectFn(Frontend, "beginScanline", fn (*Frontend, u8) *[256]C, begin_scanline_signature);
+    expectFn(Frontend, "endScanline", fn (*Frontend, u8) void, "fn endScanline(*Frontend, y: u8) void");
     expectFn(Frontend, "swapAudioBuffer", fn (*Frontend, []i16) []i16, "fn swapAudioBuffer(*Frontend, filled: []i16) []i16");
     expectFn(Frontend, "fetchController1", fn (*Frontend) Controller.Status, "fn fetchController1(*Frontend) Controller.Status");
     expectFn(Frontend, "pollInput", fn (*Frontend) LoopControl, "fn pollInput(*Frontend) LoopControl");

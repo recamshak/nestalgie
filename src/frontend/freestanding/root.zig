@@ -20,11 +20,13 @@ const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     controller1: nestalgie.Controller.Status = .{},
     audio_buffer: [512]i16 = undefined,
-    last_scanline: [256]u8 = @splat(0),
+    scanline: [256]u8 = @splat(0),
 
-    pub fn draw(self: *Frontend, _: u8, scanline: [256]u8) void {
-        self.last_scanline = scanline;
+    pub fn beginScanline(self: *Frontend, _: u8) *[256]u8 {
+        return &self.scanline;
     }
+
+    pub fn endScanline(_: *Frontend, _: u8) void {}
 
     pub fn swapAudioBuffer(self: *Frontend, filled: []i16) []i16 {
         nestalgie_platform_write_audio(filled.ptr, filled.len);
