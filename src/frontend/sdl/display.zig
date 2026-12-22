@@ -69,7 +69,7 @@ pub fn saveScreenshot(self: *Self) void {
     }) catch unreachable;
     const surface = c.SDL_CreateSurfaceFrom(256, 240, c.SDL_PIXELFORMAT_XBGR8888, &self.frame_buffer, 256 * 4);
     defer c.SDL_DestroySurface(surface);
-    if (!c.SDL_SaveBMP(surface, filename)) {
+    if (surface == null or !c.SDL_SaveBMP(surface, filename)) {
         std.log.err("Couldn't save screenshot: {s}", .{c.SDL_GetError()});
     }
 }

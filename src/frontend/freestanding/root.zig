@@ -1,5 +1,6 @@
 //! Minimal frontend that proves the core builds without an operating system.
-//! The host supplies the `nestalgie_platform_*` functions.
+//! The host supplies the `nestalgie_platform_*` functions. `nestalgie_platform_write_audio` blocks
+//! until the audio device has room, because it paces `nestalgie_run`.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 

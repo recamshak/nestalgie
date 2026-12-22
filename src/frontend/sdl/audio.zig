@@ -11,7 +11,7 @@ const Self = @This();
 
 pub const sample_rate = 44_100;
 const samples_per_frame = sample_rate / 60;
-/// About 2.5 frames. Lower targets crackle when the device pulls in large chunks. Higher ones add latency.
+/// Lower targets crackle when the device pulls in large chunks. Higher ones add latency.
 const target_queued_bytes = (samples_per_frame * 5 / 2) * @sizeOf(i16);
 
 stream: *c.SDL_AudioStream = undefined,
