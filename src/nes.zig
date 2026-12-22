@@ -57,7 +57,7 @@ pub fn Nes(comptime Frontend: type) type {
                 0x0000 => self.internal_ram[address & 0x07FF] = value,
                 0x2000 => self.ppu.write_u8(address, value),
                 0x4000 => switch (address) {
-                    0x4000...0x4013, 0x4015 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
+                    0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
                     0x4014 => {
                         const base_address = @as(u16, value) << 8;
                         const p = self.getPointer(base_address);

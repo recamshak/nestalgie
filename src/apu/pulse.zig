@@ -93,8 +93,8 @@ pub fn writeTimerHigh(self: *Self, value: TimerHigh) void {
 
 /// Runs `cycles` CPU cycles and returns the sum of the output level over them.
 pub fn advance(self: *Self, cycles: u32) u32 {
-    // The timer clocks every second CPU cycle and steps the sequencer every `period` clocks.
-    const period_cycles = 2 * @as(u32, @max(self.period, 1));
+    // The timer clocks every second CPU cycle and steps the sequencer every `period + 1` clocks.
+    const period_cycles = 2 * (@as(u32, self.period) + 1);
     const span = self.timer.advance(cycles, period_cycles);
     defer self.sequencer_step +%= @truncate(span.steps);
     if (self.isMuted()) return 0;
@@ -150,7 +150,7 @@ fn startedTone(duty: Duty) Self {
     return pulse;
 }
 
-const started_tone_step_cycles = 2 * started_tone_period;
+const started_tone_step_cycles = 2 * (started_tone_period + 1);
 const started_tone_wave_cycles = 8 * started_tone_step_cycles;
 
 fn advanceSteps(pulse: *Self, steps: u32) void {
@@ -163,6 +163,20 @@ fn expectSameWaveform(expected: *Self, actual: *Self) !void {
         _ = actual.advance(1);
         try testing.expectEqual(expected.getSample(), actual.getSample());
     }
+}
+
+test "a pulse tone steps every 2 × (period + 1) CPU cycles" {
+    var pulse = startedTone(.one_half);
+    var steps: u32 = 0;
+    for (0..10 * started_tone_step_cycles) |cycle| {
+        const before = pulse.sequencer_step;
+        _ = pulse.advance(1);
+        if (pulse.sequencer_step != before) {
+            steps += 1;
+            try testing.expectEqual(0, (cycle + 1) % started_tone_step_cycles);
+        }
+    }
+    try testing.expectEqual(10, steps);
 }
 
 test "a pulse tone of known period makes two waveform transitions per wave" {

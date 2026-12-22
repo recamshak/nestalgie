@@ -1,7 +1,6 @@
 const std = @import("std");
 const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
-const Envelope = @import("./apu/envelope.zig").Envelope;
 const length_counter_loads = @import("./apu/length_counter.zig").loads;
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig").Dmc;
@@ -10,22 +9,6 @@ const FrameCtrlPayload = packed struct(u8) {
     _padding: u6 = 0,
     disable_frame_interrupt: bool = false,
     sequencer_mode: SequencerMode,
-};
-
-const NoiseModeAndPeriodPayload = packed struct(u8) {
-    period: u4,
-    _padding: u3,
-    mode: u1,
-};
-
-const NoiseLengthPayload = packed struct(u8) {
-    _padding: u3,
-    length_index: u5,
-};
-
-const NoiseControl = packed struct(u8) {
-    envelope: Envelope.Control,
-    _padding: u2,
 };
 
 const StatusPayload = packed struct(u8) {
@@ -109,8 +92,42 @@ const DcBlocker = struct {
     }
 };
 
-/// Values of `sequence_tick` at which the frame sequencer steps.
-const sequencer_step_ticks = [_]u16{ 7457, 14915, 22372, 29830, 37287 };
+/// What the frame sequencer clocks at one of its steps. See https://www.nesdev.org/wiki/APU_Frame_Counter
+const SequencerStep = struct {
+    /// Value of `sequence_tick` at which the step happens.
+    tick: u16,
+    /// Clocks the envelopes and the triangle linear counter.
+    quarter_frame: bool = false,
+    /// Clocks the length counters and the sweeps.
+    half_frame: bool = false,
+    /// Raises the frame IRQ unless inhibited.
+    frame_irq: bool = false,
+    /// Ends the sequence, which restarts at tick 0.
+    last: bool = false,
+};
+
+const four_step_sequence = [_]SequencerStep{
+    .{ .tick = 7457, .quarter_frame = true },
+    .{ .tick = 14915, .quarter_frame = true, .half_frame = true },
+    .{ .tick = 22372, .quarter_frame = true },
+    .{ .tick = 29830, .quarter_frame = true, .half_frame = true, .frame_irq = true, .last = true },
+};
+
+/// Step 4 at 29829 clocks nothing, and the sequence restarts one cycle after its step 5.
+const five_step_sequence = [_]SequencerStep{
+    .{ .tick = 7457, .quarter_frame = true },
+    .{ .tick = 14913, .quarter_frame = true, .half_frame = true },
+    .{ .tick = 22371, .quarter_frame = true },
+    .{ .tick = 37281, .quarter_frame = true, .half_frame = true },
+    .{ .tick = 37282, .last = true },
+};
+
+fn sequencerSteps(mode: SequencerMode) []const SequencerStep {
+    return switch (mode) {
+        .FourSteps => &four_step_sequence,
+        .FiveSteps => &five_step_sequence,
+    };
+}
 
 /// Runs lazily. `catchUp` advances every channel in one batch up to the next sample, frame sequencer step or register write.
 pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type {
@@ -118,7 +135,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         const Self = @This();
 
         // Stores the number of CPU cycles elapsed in the current sequencer frame.
-        // One frame runs for 29'830 or 37'287 CPU cycles for 4-step and 5-step sequence respectively.
+        // One frame runs for 29'830 or 37'282 CPU cycles for 4-step and 5-step sequence respectively.
         sequence_tick: u16 = 0,
 
         sequencer_mode: SequencerMode = .FourSteps,
@@ -202,10 +219,11 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 0x4008 => self.writeTriangleControl(value),
                 0x400A => self.writeTriangleTimerLow(value),
                 0x400B => self.writeTriangleTimerHigh(value),
-                0x400C => self.noise.envelope.control = @as(NoiseControl, @bitCast(value)).envelope,
-                0x400E => self.writeNoisePeriod(@bitCast(value)),
-                0x400F => self.writeNoiseLength(@bitCast(value)),
+                0x400C => self.noise.writeControl(@bitCast(value)),
+                0x400E => self.noise.writeModeAndPeriod(@bitCast(value)),
+                0x400F => self.noise.writeLength(@bitCast(value)),
                 0x4015 => self.writeStatus(@bitCast(value)),
+                0x4017 => self.writeFrameCounter(@bitCast(value)),
                 else => {},
             }
         }
@@ -231,41 +249,36 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.triangle.linear_counter_reload_flag = true;
         }
 
-        fn writeNoisePeriod(self: *Self, value: NoiseModeAndPeriodPayload) void {
-            self.noise.mode = value.mode;
-            self.noise.period = Noise.period_table[value.period];
-        }
-
-        fn writeNoiseLength(self: *Self, value: NoiseLengthPayload) void {
-            if (self.noise.enabled) {
-                self.noise.length_counter = length_counter_loads[value.length_index];
-            }
-            self.noise.envelope.restart();
-        }
-
         fn writeStatus(self: *Self, value: StatusPayload) void {
             self.pulse1.length_counter_halt = !value.enable_pulse1;
             if (!value.enable_pulse1) self.pulse1.length_counter = 0;
             self.pulse2.length_counter_halt = !value.enable_pulse2;
             if (!value.enable_pulse2) self.pulse2.length_counter = 0;
             self.triangle.setEnabled(value.enable_triangle);
-            self.noise.enabled = value.enable_noise;
-            if (!value.enable_noise) self.noise.length_counter = 0;
+            self.noise.setEnabled(value.enable_noise);
         }
 
-        // 0x4017
-        pub fn write_frame_ctrl(self: *Self, value: FrameCtrlPayload) void {
+        /// Restarts the sequencer at the write cycle, and in 5-step mode clocks every unit at once.
+        fn writeFrameCounter(self: *Self, value: FrameCtrlPayload) void {
             self.sequencer_mode = value.sequencer_mode;
             self.disable_interrupt = value.disable_frame_interrupt;
+            if (self.disable_interrupt) self.cpu.set_irq(0);
+            self.sequence_tick = 0;
+            if (self.sequencer_mode == .FiveSteps) {
+                self.clockQuarterFrame();
+                self.clockHalfFrame();
+            }
+            self.scheduleNextEvent();
         }
 
-        fn clockEnvelopes(self: *Self) void {
+        fn clockQuarterFrame(self: *Self) void {
             self.pulse1.envelope.clock();
             self.pulse2.envelope.clock();
             self.noise.envelope.clock();
+            self.triangle.clockLinearCounter();
         }
 
-        fn clockLengthCountersAndSweeps(self: *Self) void {
+        fn clockHalfFrame(self: *Self) void {
             self.pulse1.clockLengthCounter();
             self.pulse2.clockLengthCounter();
             self.pulse1.clockSweep();
@@ -282,8 +295,8 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         }
 
         fn scheduleNextEvent(self: *Self) void {
-            const next_step_tick = for (sequencer_step_ticks) |tick| {
-                if (tick > self.sequence_tick) break tick;
+            const next_step_tick = for (sequencerSteps(self.sequencer_mode)) |step| {
+                if (step.tick > self.sequence_tick) break step.tick;
             } else unreachable;
             const next_step_cycle = self.elapsed_cycles + (next_step_tick - self.sequence_tick);
             self.next_event_cycle = @min(self.sample_window_end, next_step_cycle);
@@ -308,47 +321,13 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         }
 
         fn clockSequencer(self: *Self) void {
-            switch (self.sequence_tick) {
-                // step 1
-                sequencer_step_ticks[0] => {
-                    self.clockEnvelopes();
-                    self.triangle.clockLinearCounter();
-                    if (self.sequencer_mode == .FiveSteps) {
-                        self.clockLengthCountersAndSweeps();
-                    }
-                },
-                // step 2
-                sequencer_step_ticks[1] => {
-                    self.clockEnvelopes();
-                    self.triangle.clockLinearCounter();
-                    if (self.sequencer_mode == .FourSteps) {
-                        self.clockLengthCountersAndSweeps();
-                    }
-                },
-                // step 3
-                sequencer_step_ticks[2] => {
-                    self.clockEnvelopes();
-                    self.triangle.clockLinearCounter();
-                    if (self.sequencer_mode == .FiveSteps) {
-                        self.clockLengthCountersAndSweeps();
-                    }
-                },
-                // step 4
-                sequencer_step_ticks[3] => {
-                    self.clockEnvelopes();
-                    self.triangle.clockLinearCounter();
-                    if (self.sequencer_mode == .FourSteps) {
-                        self.clockLengthCountersAndSweeps();
-                        if (!self.disable_interrupt) {
-                            self.cpu.set_irq(1);
-                        }
-                        self.sequence_tick = 0;
-                    }
-                },
-                // step 5
-                sequencer_step_ticks[4] => self.sequence_tick = 0,
-                else => {},
-            }
+            const step = for (sequencerSteps(self.sequencer_mode)) |step| {
+                if (step.tick == self.sequence_tick) break step;
+            } else return;
+            if (step.quarter_frame) self.clockQuarterFrame();
+            if (step.half_frame) self.clockHalfFrame();
+            if (step.frame_irq and !self.disable_interrupt) self.cpu.set_irq(1);
+            if (step.last) self.sequence_tick = 0;
         }
     };
 }
@@ -459,16 +438,32 @@ test "the frame sequencer clocks envelopes, length counters and the frame IRQ at
     apu.writeRegister(0, 0x4000, 0x80); // 50% duty, decaying envelope with period 0
     apu.writeRegister(0, 0x4003, 0x08); // length index 1 loads 254
 
-    const Clocks = struct { cycle: u64, decay_level: u4, length_counter: u8, irq: u1 };
-    const expected_after_each_step = [_]Clocks{
-        .{ .cycle = 7457, .decay_level = 15, .length_counter = 254, .irq = 0 },
-        .{ .cycle = 14915, .decay_level = 14, .length_counter = 253, .irq = 0 },
-        .{ .cycle = 22372, .decay_level = 13, .length_counter = 253, .irq = 0 },
+    try expectSequencerClocks(&system, .{ .cycle = 0, .decay_level = 0, .length_counter = 254 }, &.{
+        .{ .cycle = 7457, .decay_level = 15, .length_counter = 254 },
+        .{ .cycle = 14915, .decay_level = 14, .length_counter = 253 },
+        .{ .cycle = 22372, .decay_level = 13, .length_counter = 253 },
         .{ .cycle = 29830, .decay_level = 12, .length_counter = 252, .irq = 1 },
         .{ .cycle = 29830 + 7457, .decay_level = 11, .length_counter = 252, .irq = 1 },
         .{ .cycle = 29830 + 14915, .decay_level = 10, .length_counter = 251, .irq = 1 },
-    };
-    var before: Clocks = .{ .cycle = 0, .decay_level = 0, .length_counter = 254, .irq = 0 };
+    });
+}
+
+test "the frame IRQ is raised by the instruction that runs past its cycle" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    while (system.nes.total_cpu_cycles < 29830) {
+        try std.testing.expectEqual(0, system.nes.cpu.irq);
+        _ = system.nes.stepCpu();
+    }
+    try std.testing.expectEqual(1, system.nes.cpu.irq);
+}
+
+const SequencerClocks = struct { cycle: u64, decay_level: u4, length_counter: u8, irq: u1 = 0 };
+
+/// Checks the pulse 1 decay level, length counter and IRQ line just before and at each cycle of `expected_after_each_step`.
+fn expectSequencerClocks(system: *HeadlessNes, before_first: SequencerClocks, expected_after_each_step: []const SequencerClocks) !void {
+    const apu = &system.nes.apu;
+    var before = before_first;
     for (expected_after_each_step) |after| {
         apu.catchUp(after.cycle - 1);
         try std.testing.expectEqual(before.decay_level, apu.pulse1.envelope.volume());
@@ -483,12 +478,87 @@ test "the frame sequencer clocks envelopes, length counters and the frame IRQ at
     }
 }
 
-test "the frame IRQ is raised by the instruction that runs past its cycle" {
+test "a $4017 write selects the 5-step sequence, restarts it and clocks every unit at once" {
     var system: HeadlessNes = undefined;
     try initIdleSystem(&system);
-    while (system.nes.total_cpu_cycles < 29830) {
-        try std.testing.expectEqual(0, system.nes.cpu.irq);
-        _ = system.nes.stepCpu();
-    }
+    const apu = &system.nes.apu;
+    apu.writeRegister(0, 0x4015, 0x01);
+    apu.writeRegister(0, 0x4000, 0x80); // 50% duty, decaying envelope with period 0
+    apu.writeRegister(0, 0x4003, 0x08); // length index 1 loads 254
+
+    // In the middle of the first 4-step frame, after its first quarter frame clocked the envelope.
+    const write_cycle = 10_000;
+    apu.catchUp(write_cycle);
+    try std.testing.expectEqual(15, apu.pulse1.envelope.volume());
+    try std.testing.expectEqual(254, apu.pulse1.length_counter);
+
+    apu.writeRegister(write_cycle, 0x4017, 0x80);
+    try std.testing.expectEqual(14, apu.pulse1.envelope.volume());
+    try std.testing.expectEqual(253, apu.pulse1.length_counter);
+
+    try expectSequencerClocks(&system, .{ .cycle = write_cycle, .decay_level = 14, .length_counter = 253 }, &.{
+        .{ .cycle = write_cycle + 7457, .decay_level = 13, .length_counter = 253 },
+        .{ .cycle = write_cycle + 14913, .decay_level = 12, .length_counter = 252 },
+        .{ .cycle = write_cycle + 22371, .decay_level = 11, .length_counter = 252 },
+        // Step 4 of the 5-step sequence clocks nothing.
+        .{ .cycle = write_cycle + 29829, .decay_level = 11, .length_counter = 252 },
+        .{ .cycle = write_cycle + 37281, .decay_level = 10, .length_counter = 251 },
+        // The sequence restarts at 37282.
+        .{ .cycle = write_cycle + 37282 + 7457, .decay_level = 9, .length_counter = 251 },
+        .{ .cycle = write_cycle + 37282 + 14913, .decay_level = 8, .length_counter = 250 },
+        .{ .cycle = write_cycle + 37282 + 22371, .decay_level = 7, .length_counter = 250 },
+        .{ .cycle = write_cycle + 37282 + 37281, .decay_level = 6, .length_counter = 249 },
+    });
+}
+
+test "a $4017 write in 4-step mode restarts the sequence without clocking" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    apu.writeRegister(0, 0x4015, 0x01);
+    apu.writeRegister(0, 0x4000, 0x80);
+    apu.writeRegister(0, 0x4003, 0x08);
+
+    const write_cycle = 10_000;
+    apu.writeRegister(write_cycle, 0x4017, 0x00);
+    try expectSequencerClocks(&system, .{ .cycle = write_cycle, .decay_level = 15, .length_counter = 254 }, &.{
+        .{ .cycle = write_cycle + 7457, .decay_level = 14, .length_counter = 254 },
+        .{ .cycle = write_cycle + 14915, .decay_level = 13, .length_counter = 253 },
+        .{ .cycle = write_cycle + 22372, .decay_level = 12, .length_counter = 253 },
+        .{ .cycle = write_cycle + 29830, .decay_level = 11, .length_counter = 252, .irq = 1 },
+    });
+}
+
+test "the 5-step sequence never raises the frame IRQ" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0x80, 0x8D, 0x17, 0x40, // LDA #$80; STA $4017
+        0x4C, 0x05, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..10) |_| system.nes.run_one_frame(.draw);
+    try std.testing.expectEqual(.FiveSteps, system.nes.apu.sequencer_mode);
+    try std.testing.expectEqual(0, system.nes.cpu.irq);
+}
+
+test "the inhibit bit of $4017 keeps the 4-step frame IRQ from being raised" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0x40, 0x8D, 0x17, 0x40, // LDA #$40; STA $4017
+        0x4C, 0x05, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..10) |_| system.nes.run_one_frame(.draw);
+    try std.testing.expectEqual(.FourSteps, system.nes.apu.sequencer_mode);
+    try std.testing.expectEqual(0, system.nes.cpu.irq);
+}
+
+test "setting the inhibit bit clears a raised frame IRQ" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    apu.catchUp(29830);
     try std.testing.expectEqual(1, system.nes.cpu.irq);
+    apu.writeRegister(29830, 0x4017, 0x40);
+    try std.testing.expectEqual(0, system.nes.cpu.irq);
 }
