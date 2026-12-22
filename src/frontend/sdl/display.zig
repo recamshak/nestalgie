@@ -6,7 +6,7 @@ const c = @cImport({
 
 const Self = @This();
 
-pub const palette = toXbgr8888(nestalgie.Palette.rgb);
+pub const palette = toXbgr8888(nestalgie.Palette.colors);
 
 pub const DisplayError = error{
     InitError,
@@ -33,9 +33,9 @@ const LockedTexture = struct {
 
 const ScreenshotState = enum { idle, requested, capturing };
 
-fn toXbgr8888(comptime colors: [64]nestalgie.Palette.Rgb) [64]u32 {
+fn toXbgr8888(comptime rgb_colors: [64]nestalgie.Palette.Rgb) [64]u32 {
     var packed_colors: [64]u32 = undefined;
-    for (&packed_colors, colors) |*packed_color, color| {
+    for (&packed_colors, rgb_colors) |*packed_color, color| {
         packed_color.* = @as(u32, color.r) | @as(u32, color.g) << 8 | @as(u32, color.b) << 16;
     }
     return packed_colors;
