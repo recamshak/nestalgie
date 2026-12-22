@@ -13,16 +13,11 @@ var frontend: Frontend = undefined;
 var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
-comptime {
-    // Nothing calls `idf.check` yet. Referencing it keeps its body compiled.
-    _ = &idf.check;
-}
-
 export fn app_main() void {
-    frontend = .init();
+    frontend = Frontend.init() catch |err| std.debug.panic("cannot start the LCD: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
     nes.init(&frontend, cartridge, .{ .sample_rate = Frontend.sample_rate, .buffer = &frontend.audio_buffer });
-    std.log.info("running a {d} byte ROM headless", .{rom.len});
+    std.log.info("running a {d} byte ROM", .{rom.len});
     nes.run();
 }

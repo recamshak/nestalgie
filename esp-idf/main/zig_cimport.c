@@ -8,8 +8,20 @@
  * The file is also compiled as the component's only source. IDF needs one to give the component
  * a real library whose include directories and definitions CMake can read.
  */
+#include "driver/spi_master.h"
 #include "esp_err.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_st7789.h"
 #include "esp_log.h"
 #include "esp_log_color.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+
+/* src/idf.zig declares Zig copies of these structs because translate-c cannot lay out their bitfields.
+ * The Zig side asserts the same sizes. The checks run in the component build only, because translate-c
+ * cannot take the size of the opaque types it produces for them. */
+#ifndef ZIG_CIMPORT_BUNDLE
+_Static_assert(sizeof(esp_lcd_panel_io_spi_config_t) == 44, "update idf.LcdPanelIoSpiConfig");
+_Static_assert(sizeof(esp_lcd_panel_dev_config_t) == 24, "update idf.LcdPanelDevConfig");
+#endif

@@ -93,3 +93,55 @@ pub fn abort(message: []const u8, _: ?usize) noreturn {
     details[len] = 0;
     c.esp_system_abort(&details);
 }
+
+/// Mirrors `esp_lcd_panel_io_spi_config_t` from `esp_lcd_io_spi.h`. translate-c demotes the C struct to an
+/// opaque type because of its `flags` bitfield.
+pub const LcdPanelIoSpiConfig = extern struct {
+    cs_gpio_num: c_int,
+    dc_gpio_num: c_int,
+    spi_mode: c_int,
+    pclk_hz: c_uint,
+    trans_queue_depth: usize,
+    on_color_trans_done: c.esp_lcd_panel_io_color_trans_done_cb_t = null,
+    user_ctx: ?*anyopaque = null,
+    lcd_cmd_bits: c_int,
+    lcd_param_bits: c_int,
+    cs_ena_pretrans: u8 = 0,
+    cs_ena_posttrans: u8 = 0,
+    flags: packed struct(c_uint) {
+        dc_high_on_cmd: bool = false,
+        dc_low_on_data: bool = false,
+        dc_low_on_param: bool = false,
+        octal_mode: bool = false,
+        quad_mode: bool = false,
+        sio_mode: bool = false,
+        lsb_first: bool = false,
+        cs_high_active: bool = false,
+        _: u24 = 0,
+    } = .{},
+
+    comptime {
+        // `main/zig_cimport.c` asserts the size of the C struct.
+        std.debug.assert(@sizeOf(LcdPanelIoSpiConfig) == 44);
+    }
+};
+
+/// Mirrors `esp_lcd_panel_dev_config_t` from `esp_lcd_panel_dev.h`. translate-c demotes the C struct to an
+/// opaque type because of its `flags` bitfield. The C union of `rgb_ele_order` with deprecated aliases is
+/// reduced to `rgb_ele_order`.
+pub const LcdPanelDevConfig = extern struct {
+    reset_gpio_num: c_int,
+    rgb_ele_order: c.lcd_rgb_element_order_t,
+    data_endian: c.lcd_rgb_data_endian_t,
+    bits_per_pixel: u32,
+    flags: packed struct(u32) {
+        reset_active_high: bool = false,
+        _: u31 = 0,
+    } = .{},
+    vendor_config: ?*anyopaque = null,
+
+    comptime {
+        // `main/zig_cimport.c` asserts the size of the C struct.
+        std.debug.assert(@sizeOf(LcdPanelDevConfig) == 24);
+    }
+};

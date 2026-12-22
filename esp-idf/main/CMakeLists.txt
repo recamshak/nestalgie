@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "zig_cimport.c"
-    PRIV_REQUIRES esp_timer
+    PRIV_REQUIRES esp_driver_spi esp_lcd esp_timer
 )
 
 if(NOT CONFIG_IDF_TARGET_ARCH_XTENSA)
@@ -34,7 +34,7 @@ file(GENERATE
 add_custom_command(
     OUTPUT "${cimport_bundle}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${cimport_include_dir}"
-    COMMAND ${CMAKE_C_COMPILER} "@${cimport_flags_file}" -E -dD -o "${cimport_bundle}" "${COMPONENT_DIR}/zig_cimport.c"
+    COMMAND ${CMAKE_C_COMPILER} "@${cimport_flags_file}" -DZIG_CIMPORT_BUNDLE -E -dD -o "${cimport_bundle}" "${COMPONENT_DIR}/zig_cimport.c"
     DEPENDS "${COMPONENT_DIR}/zig_cimport.c" "${cimport_flags_file}" "${SDKCONFIG_HEADER}"
     COMMENT "Preprocessing the Zig @cImport bundle"
     VERBATIM
@@ -56,6 +56,6 @@ add_custom_target(nestalgie_zig_build
     VERBATIM
 )
 
-add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES esp_timer log esp_system)
+add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES esp_driver_spi esp_lcd esp_timer log esp_system)
 add_dependencies(nestalgie_zig nestalgie_zig_build)
 target_link_libraries(${COMPONENT_LIB} PRIVATE nestalgie_zig)

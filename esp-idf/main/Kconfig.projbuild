@@ -1,0 +1,43 @@
+menu "Nestalgie LCD"
+
+    config NESTALGIE_LCD_PIN_CS
+        int "ST7789 CS GPIO"
+        range 0 48
+        default 5
+
+    config NESTALGIE_LCD_PIN_DC
+        int "ST7789 DC GPIO"
+        range 0 48
+        default 6
+
+    config NESTALGIE_LCD_PIN_RST
+        int "ST7789 RST GPIO"
+        range -1 48
+        default 44
+        help
+            -1 leaves the reset line unused.
+
+    config NESTALGIE_LCD_PIN_MOSI
+        int "SPI MOSI GPIO"
+        range 0 48
+        default 9
+
+    config NESTALGIE_LCD_PIN_SCLK
+        int "SPI SCLK GPIO"
+        range 0 48
+        default 7
+
+    config NESTALGIE_LCD_PIXEL_CLOCK_HZ
+        int "SPI pixel clock in Hz"
+        range 1000000 80000000
+        default 80000000
+
+    config NESTALGIE_LCD_BAND_HEIGHT
+        int "Scanlines per LCD transfer"
+        range 1 240
+        default 30
+        help
+            Each of the two DMA band buffers holds this many 256-pixel scanlines.
+            The last band of a frame is shorter when the height does not divide 240.
+
+endmenu
