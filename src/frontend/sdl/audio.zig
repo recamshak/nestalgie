@@ -10,6 +10,9 @@ pub const AudioError = error{
 const Self = @This();
 
 pub const sample_rate = 44_100;
+const samples_per_frame = sample_rate / 60;
+/// About 2.5 frames. Lower targets crackle when the device pulls in large chunks. Higher ones add latency.
+const target_queued_bytes = (samples_per_frame * 5 / 2) * @sizeOf(i16);
 
 stream: *c.SDL_AudioStream = undefined,
 /// `SDL_PutAudioStreamData` copies the samples, so the core refills the same buffer.
@@ -40,6 +43,7 @@ pub fn init(self: *Self) !void {
 }
 
 pub fn swapBuffer(self: *Self, filled: []i16) []i16 {
+    while (c.SDL_GetAudioStreamQueued(self.stream) > target_queued_bytes) c.SDL_Delay(1);
     if (!c.SDL_PutAudioStreamData(self.stream, filled.ptr, @intCast(filled.len * @sizeOf(i16)))) {
         std.log.err("Could not queue audio data: {s}", .{c.SDL_GetError()});
     }

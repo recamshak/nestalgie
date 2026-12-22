@@ -20,6 +20,22 @@ pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
     return self.audio.swapBuffer(filled);
 }
 
+pub fn pollInput(self: *Self) nestalgie.LoopControl {
+    var event: c.SDL_Event = undefined;
+    while (c.SDL_PollEvent(&event)) {
+        switch (event.type) {
+            c.SDL_EVENT_QUIT => return .stop,
+            c.SDL_EVENT_KEY_UP => if (event.key.scancode == c.SDL_SCANCODE_Y) self.display.saveScreenshot(),
+            else => {},
+        }
+    }
+    return .keep_running;
+}
+
+pub fn presentFrame(self: *Self) void {
+    self.display.render();
+}
+
 pub fn fetchController1(self: *Self) nestalgie.Controller.Status {
     const keys = self.keyboard_state;
     return .{

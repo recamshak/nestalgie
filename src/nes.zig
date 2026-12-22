@@ -117,6 +117,14 @@ pub fn Nes(comptime Frontend: type) type {
             self.cpu.pc = (pc_hi << 8) | pc_lo;
         }
 
+        /// The main loop of every frontend. `Frontend.swapAudioBuffer` paces it.
+        pub fn run(self: *Self) void {
+            while (self.frontend.pollInput() == .keep_running) {
+                self.run_one_frame();
+                self.frontend.presentFrame();
+            }
+        }
+
         pub fn run_one_frame(self: *Self) void {
             var end_of_frame = false;
             while (!end_of_frame) {
@@ -166,6 +174,21 @@ test "controller input and audio samples are routed through the frontend" {
     try std.testing.expectEqual(@as(u8, 1), system.nes.internal_ram[0]);
     try std.testing.expectEqual(@as(u8, 0), system.nes.internal_ram[1]);
     try std.testing.expect(system.producedSampleCount() > 700);
+}
+
+test "the main loop runs and presents one frame per input poll until the frontend stops it" {
+    const rom = buildRom(0, 1, &enable_background ++ [_]u8{
+        0x4C, 0x05, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    system.frontend.frames_before_stop = 3;
+
+    system.nes.run();
+
+    try std.testing.expectEqual(@as(usize, 3), system.frontend.presented_frames);
+    try std.testing.expectEqual(@as(usize, 4), system.frontend.input_polls);
+    try std.testing.expectApproxEqAbs(3 * ntsc_cpu_cycles_per_frame, @as(f64, @floatFromInt(system.nes.total_cpu_cycles)), 10);
 }
 
 test "UxROM switches PRG banks of a read-only ROM" {

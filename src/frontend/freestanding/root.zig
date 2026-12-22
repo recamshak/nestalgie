@@ -1,4 +1,5 @@
 //! Minimal frontend that proves the core builds without an operating system.
+//! The host supplies the `nestalgie_platform_*` functions.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 
@@ -11,6 +12,9 @@ fn discardLog(
     _: anytype,
 ) void {}
 
+extern fn nestalgie_platform_poll_controller1() u8;
+extern fn nestalgie_platform_write_audio(samples: [*]const i16, sample_count: usize) void;
+
 const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     controller1: nestalgie.Controller.Status = .{},
@@ -21,13 +25,21 @@ const Frontend = struct {
         self.last_scanline = scanline;
     }
 
-    pub fn swapAudioBuffer(self: *Frontend, _: []i16) []i16 {
+    pub fn swapAudioBuffer(self: *Frontend, filled: []i16) []i16 {
+        nestalgie_platform_write_audio(filled.ptr, filled.len);
         return &self.audio_buffer;
     }
 
     pub fn fetchController1(self: *Frontend) nestalgie.Controller.Status {
         return self.controller1;
     }
+
+    pub fn pollInput(self: *Frontend) nestalgie.LoopControl {
+        self.controller1 = @bitCast(nestalgie_platform_poll_controller1());
+        return .keep_running;
+    }
+
+    pub fn presentFrame(_: *Frontend) void {}
 };
 
 var frontend: Frontend = .{};
@@ -40,7 +52,6 @@ export fn nestalgie_load(rom: [*]const u8, rom_len: usize, sample_rate: u32) boo
     return true;
 }
 
-export fn nestalgie_run_frame(controller1: u8) void {
-    frontend.controller1 = @bitCast(controller1);
-    nes.run_one_frame();
+export fn nestalgie_run() void {
+    nes.run();
 }

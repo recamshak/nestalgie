@@ -2,6 +2,7 @@
 const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const Controller = @import("./controller.zig");
+const LoopControl = @import("./frontend.zig").LoopControl;
 const Nes = @import("./nes.zig").Nes;
 
 const max_audio_buffer_len = 2048;
@@ -14,6 +15,9 @@ pub const HeadlessFrontend = struct {
     audio_buffer_len: usize,
     filling_buffer_index: u1 = 0,
     handed_over_samples: SampleStats = .{},
+    frames_before_stop: usize = 0,
+    input_polls: usize = 0,
+    presented_frames: usize = 0,
 
     pub const SampleStats = struct {
         count: usize = 0,
@@ -46,6 +50,15 @@ pub const HeadlessFrontend = struct {
 
     pub fn fetchController1(self: *HeadlessFrontend) Controller.Status {
         return self.controller1;
+    }
+
+    pub fn pollInput(self: *HeadlessFrontend) LoopControl {
+        self.input_polls += 1;
+        return if (self.presented_frames < self.frames_before_stop) .keep_running else .stop;
+    }
+
+    pub fn presentFrame(self: *HeadlessFrontend) void {
+        self.presented_frames += 1;
     }
 };
 

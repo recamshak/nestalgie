@@ -42,7 +42,8 @@ pub fn init() !Self {
     }
     errdefer c.SDL_DestroyWindow(display.window);
     errdefer c.SDL_DestroyRenderer(display.renderer);
-    _ = c.SDL_SetRenderVSync(display.renderer, 1);
+    // The audio device paces the main loop. VSync would throttle it a second time.
+    _ = c.SDL_SetRenderVSync(display.renderer, c.SDL_RENDERER_VSYNC_DISABLED);
     if (!c.SDL_SetRenderLogicalPresentation(display.renderer, 1024, 840, c.SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
         std.log.err("Couldn't setup renderer: {s}", .{c.SDL_GetError()});
         return DisplayError.InitError;
@@ -57,6 +58,22 @@ pub fn init() !Self {
     return display;
 }
 
+pub fn saveScreenshot(self: *Self) void {
+    var now: c.SDL_Time = 0;
+    _ = c.SDL_GetCurrentTime(&now);
+    const nanoseconds_per_second = 1_000_000_000;
+    var filename_buffer: [64]u8 = undefined;
+    const filename = std.fmt.bufPrintZ(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{
+        @divFloor(now, nanoseconds_per_second),
+        @divFloor(@mod(now, nanoseconds_per_second), 1000),
+    }) catch unreachable;
+    const surface = c.SDL_CreateSurfaceFrom(256, 240, c.SDL_PIXELFORMAT_XBGR8888, &self.frame_buffer, 256 * 4);
+    defer c.SDL_DestroySurface(surface);
+    if (!c.SDL_SaveBMP(surface, filename)) {
+        std.log.err("Couldn't save screenshot: {s}", .{c.SDL_GetError()});
+    }
+}
+
 pub fn deinit(self: *Self) void {
     c.SDL_DestroyTexture(self.screen_texture);
     c.SDL_DestroyRenderer(self.renderer);
@@ -67,7 +84,7 @@ pub fn draw(self: *Self, y: u8, scanline: [256]u32) void {
     @memcpy(self.frame_buffer[@as(usize, y) * 256 .. @as(usize, y + 1) * 256], &scanline);
 }
 
-pub fn render(self: *Self) !void {
+pub fn render(self: *Self) void {
     _ = c.SDL_UpdateTexture(self.screen_texture, null, &self.frame_buffer, 4 * 256);
     _ = c.SDL_RenderTexture(self.renderer, self.screen_texture, null, null);
     _ = c.SDL_RenderPresent(self.renderer);

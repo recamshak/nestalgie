@@ -30,28 +30,5 @@ pub fn main(init: std.process.Init) !void {
         .buffer = &frontend.audio.buffer,
     });
 
-    var running = true;
-    while (running) {
-        nes.run_one_frame();
-        frontend.display.render() catch unreachable;
-
-        var event: c.SDL_Event = undefined;
-        while (c.SDL_PollEvent(&event)) {
-            switch (event.type) {
-                c.SDL_EVENT_QUIT => {
-                    running = false;
-                },
-                c.SDL_EVENT_KEY_UP => {
-                    if (event.key.scancode == c.SDL_SCANCODE_Y) {
-                        var filename_buffer: [64]u8 = undefined;
-                        var ts = std.Io.Timestamp.now(init.io, std.Io.Clock.real);
-                        const filename = try std.fmt.bufPrintZ(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{ ts.toSeconds(), @as(u32, @intCast(ts.toMicroseconds())) });
-                        const s = c.SDL_CreateSurfaceFrom(256, 240, c.SDL_PIXELFORMAT_XBGR8888, &frontend.display.frame_buffer, 256 * 4);
-                        _ = c.SDL_SaveBMP(s, filename);
-                    }
-                },
-                else => {},
-            }
-        }
-    }
+    nes.run();
 }
