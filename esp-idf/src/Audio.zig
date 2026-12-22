@@ -13,11 +13,11 @@ const mclk_multiple: u32 = c.I2S_MCLK_MULTIPLE_256;
 channel: c.i2s_chan_handle_t,
 /// The rate the I2S clock dividers produce, which can differ from `CONFIG_NESTALGIE_AUDIO_SAMPLE_RATE`.
 sample_rate: u32,
-/// The buffer the core fills. `play` copies it into the DMA buffers, so the core refills the same one.
+/// The buffer the core fills.
 buffer: Buffer = undefined,
 underruns_reported: u32 = 0,
 
-/// DMA buffers the driver sent again because none was queued. Only `onSendQueueOverflow` writes it, from the I2S interrupt.
+/// Silent DMA buffers sent because the emulator queued none in time. Only `onSendQueueOverflow` writes it, from the I2S interrupt.
 var underruns: std.atomic.Value(u32) = .init(0);
 
 pub fn init() idf.Error!Audio {
@@ -68,8 +68,8 @@ pub fn init() idf.Error!Audio {
     return .{ .channel = channel, .sample_rate = sample_rate };
 }
 
-/// Copies `samples` into the DMA buffers. Blocks while all but one DMA buffer are queued, which paces the emulator.
-pub fn play(self: Audio, samples: []const i16) void {
+/// Copies `samples` into the DMA buffers and blocks while they are full, which paces the emulator.
+pub fn play(self: *const Audio, samples: []const i16) void {
     var bytes_written: usize = 0;
     idf.check(c.i2s_channel_write(self.channel, samples.ptr, samples.len * @sizeOf(i16), &bytes_written, c.portMAX_DELAY)) catch |err|
         std.debug.panic("cannot queue audio: {t}", .{err});

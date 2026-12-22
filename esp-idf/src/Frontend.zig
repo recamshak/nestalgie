@@ -30,6 +30,7 @@ pub fn endScanline(self: *Self, y: u8) void {
     self.lcd.endScanline(y);
 }
 
+/// `Audio.play` copies the samples into DMA memory, so the core refills the same buffer.
 pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
     self.audio.play(filled);
     return filled;
