@@ -14,10 +14,10 @@ var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
 export fn app_main() void {
-    frontend = Frontend.init() catch |err| std.debug.panic("cannot start the LCD: {t}", .{err});
+    frontend = Frontend.init() catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
-    nes.init(&frontend, cartridge, .{ .sample_rate = Frontend.sample_rate, .buffer = &frontend.audio_buffer });
+    nes.init(&frontend, cartridge, .{ .sample_rate = frontend.audio.sample_rate, .buffer = &frontend.audio.buffer });
     std.log.info("running a {d} byte ROM", .{rom.len});
     nes.run();
 }

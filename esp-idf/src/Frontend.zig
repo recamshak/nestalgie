@@ -1,24 +1,25 @@
-//! Draws the picture on the ST7789 LCD, discards the audio and logs the emulation speed.
+//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A and logs the emulation speed.
+//! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
+const Audio = @import("Audio.zig");
 const Lcd = @import("Lcd.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
 
-pub const sample_rate = 44_100;
 const fps_log_interval_us = std.time.us_per_s;
 
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
-audio_buffer: [512]i16 = undefined,
+audio: Audio,
 frames_since_log: u32 = 0,
 skipped_frames_since_log: u32 = 0,
 last_log_us: i64,
 
 pub fn init() idf.Error!Self {
-    return .{ .lcd = try .init(), .last_log_us = idf.c.esp_timer_get_time() };
+    return .{ .lcd = try .init(), .audio = try .init(), .last_log_us = idf.c.esp_timer_get_time() };
 }
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u16 {
@@ -29,8 +30,9 @@ pub fn endScanline(self: *Self, y: u8) void {
     self.lcd.endScanline(y);
 }
 
-pub fn swapAudioBuffer(self: *Self, _: []i16) []i16 {
-    return &self.audio_buffer;
+pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
+    self.audio.play(filled);
+    return filled;
 }
 
 pub fn fetchController1(_: *Self) nestalgie.Controller.Status {
@@ -42,7 +44,7 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     const elapsed_us = now_us - self.last_log_us;
     if (elapsed_us >= fps_log_interval_us) {
         const fps = @as(f32, @floatFromInt(self.frames_since_log)) * std.time.us_per_s / @as(f32, @floatFromInt(elapsed_us));
-        std.log.info("{d:.1} FPS, {d} of {d} frames skipped", .{ fps, self.skipped_frames_since_log, self.frames_since_log });
+        std.log.info("{d:.1} FPS, {d} of {d} frames skipped, {d} audio underruns", .{ fps, self.skipped_frames_since_log, self.frames_since_log, self.audio.takeUnderruns() });
         self.frames_since_log = 0;
         self.skipped_frames_since_log = 0;
         self.last_log_us = now_us;

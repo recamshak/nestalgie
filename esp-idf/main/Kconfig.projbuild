@@ -43,3 +43,45 @@ menu "Nestalgie LCD"
             The last band of a frame is shorter when the height does not divide 240.
 
 endmenu
+
+menu "Nestalgie audio"
+
+    config NESTALGIE_AUDIO_PIN_BCLK
+        int "MAX98357A BCLK GPIO"
+        range 0 48
+        default 2
+
+    config NESTALGIE_AUDIO_PIN_LRCLK
+        int "MAX98357A LRC GPIO"
+        range 0 48
+        default 3
+
+    config NESTALGIE_AUDIO_PIN_DIN
+        int "MAX98357A DIN GPIO"
+        range 0 48
+        default 1
+
+    config NESTALGIE_AUDIO_SAMPLE_RATE
+        int "Requested sample rate in Hz"
+        range 8000 96000
+        default 44100
+        help
+            The core runs at the rate the I2S clock dividers achieve, which can differ slightly.
+
+    config NESTALGIE_AUDIO_BUFFER_SAMPLES
+        int "Samples per audio buffer"
+        range 16 2046
+        default 256
+        help
+            Size of the buffer the core fills and of each I2S DMA buffer.
+            2046 16-bit samples is the largest DMA buffer.
+
+    config NESTALGIE_AUDIO_BUFFER_COUNT
+        int "I2S DMA buffers"
+        range 3 16
+        default 6
+        help
+            The emulator blocks while all but one DMA buffer are queued, so
+            count × samples per buffer bounds the audio latency.
+
+endmenu

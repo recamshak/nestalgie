@@ -145,3 +145,28 @@ pub const LcdPanelDevConfig = extern struct {
         std.debug.assert(@sizeOf(LcdPanelDevConfig) == 24);
     }
 };
+
+/// Mirrors `i2s_std_config_t` from `driver/i2s_std.h`. translate-c demotes the C struct to an opaque type
+/// because of the `invert_flags` bitfield in `gpio_cfg`.
+pub const I2sStdConfig = extern struct {
+    clk_cfg: c.i2s_std_clk_config_t,
+    slot_cfg: c.i2s_std_slot_config_t,
+    gpio_cfg: extern struct {
+        mclk: c.gpio_num_t = c.I2S_GPIO_UNUSED,
+        bclk: c.gpio_num_t,
+        ws: c.gpio_num_t,
+        dout: c.gpio_num_t,
+        din: c.gpio_num_t = c.I2S_GPIO_UNUSED,
+        invert_flags: packed struct(u32) {
+            mclk_inv: bool = false,
+            bclk_inv: bool = false,
+            ws_inv: bool = false,
+            _: u29 = 0,
+        } = .{},
+    },
+
+    comptime {
+        // `main/zig_cimport.c` asserts the size of the C struct.
+        std.debug.assert(@sizeOf(I2sStdConfig) == 72);
+    }
+};

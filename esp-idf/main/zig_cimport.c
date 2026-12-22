@@ -8,6 +8,7 @@
  * The file is also compiled as the component's only source. IDF needs one to give the component
  * a real library whose include directories and definitions CMake can read.
  */
+#include "driver/i2s_std.h"
 #include "driver/spi_master.h"
 #include "esp_err.h"
 #include "esp_lcd_panel_io.h"
@@ -24,4 +25,5 @@
 #ifndef ZIG_CIMPORT_BUNDLE
 _Static_assert(sizeof(esp_lcd_panel_io_spi_config_t) == 44, "update idf.LcdPanelIoSpiConfig");
 _Static_assert(sizeof(esp_lcd_panel_dev_config_t) == 24, "update idf.LcdPanelDevConfig");
+_Static_assert(sizeof(i2s_std_config_t) == 72, "update idf.I2sStdConfig");
 #endif

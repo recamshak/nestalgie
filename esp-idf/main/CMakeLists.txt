@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "zig_cimport.c"
-    PRIV_REQUIRES esp_driver_spi esp_lcd esp_timer
+    PRIV_REQUIRES esp_driver_i2s esp_driver_spi esp_lcd esp_timer
 )
 
 if(NOT CONFIG_IDF_TARGET_ARCH_XTENSA)
@@ -56,6 +56,6 @@ add_custom_target(nestalgie_zig_build
     VERBATIM
 )
 
-add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES esp_driver_spi esp_lcd esp_timer log esp_system)
+add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES esp_driver_i2s esp_driver_spi esp_lcd esp_timer log esp_system)
 add_dependencies(nestalgie_zig nestalgie_zig_build)
 target_link_libraries(${COMPONENT_LIB} PRIVATE nestalgie_zig)
