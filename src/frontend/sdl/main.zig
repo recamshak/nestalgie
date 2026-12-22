@@ -32,3 +32,7 @@ pub fn main(init: std.process.Init) !void {
 
     nes.run();
 }
+
+test {
+    _ = Display;
+}

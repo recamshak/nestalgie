@@ -1,11 +1,12 @@
 const std = @import("std");
+const nestalgie = @import("nestalgie");
 const c = @cImport({
     @cInclude("SDL3/SDL.h");
 });
 
 const Self = @This();
 
-pub const palette = generate_palette("./2C02G_wiki.pal");
+pub const palette = toXbgr8888(nestalgie.Palette.rgb);
 
 pub const DisplayError = error{
     InitError,
@@ -32,16 +33,12 @@ const LockedTexture = struct {
 
 const ScreenshotState = enum { idle, requested, capturing };
 
-fn generate_palette(comptime path: []const u8) [64]u32 {
-    var colors: [64]u32 = undefined;
-    const rgb24entries = @embedFile(path);
-
-    for (0..64) |i| {
-        colors[i] = @as(u32, @intCast(rgb24entries[i * 3])) |
-            @as(u32, @intCast(rgb24entries[(i * 3) + 1])) << 8 |
-            @as(u32, @intCast(rgb24entries[(i * 3) + 2])) << 16;
+fn toXbgr8888(comptime colors: [64]nestalgie.Palette.Rgb) [64]u32 {
+    var packed_colors: [64]u32 = undefined;
+    for (&packed_colors, colors) |*packed_color, color| {
+        packed_color.* = @as(u32, color.r) | @as(u32, color.g) << 8 | @as(u32, color.b) << 16;
     }
-    return colors;
+    return packed_colors;
 }
 
 pub fn init() !Self {
@@ -130,4 +127,9 @@ pub fn render(self: *Self) void {
     }
     _ = c.SDL_RenderTexture(self.renderer, self.screen_texture, null, null);
     _ = c.SDL_RenderPresent(self.renderer);
+}
+
+test "palette packs NES colors as XBGR8888" {
+    try std.testing.expectEqual(0x000427A9, palette[0x16]);
+    try std.testing.expectEqual(0x00FFFFFF, palette[0x30]);
 }

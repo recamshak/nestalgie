@@ -9,8 +9,10 @@ pub const FrameVideo = @import("./frontend.zig").FrameVideo;
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
+pub const Palette = @import("./palette.zig");
 
 test {
+    _ = @import("./palette.zig");
     _ = @import("./ppu.zig");
     _ = @import("./nes.zig");
     _ = @import("./apu.zig");
