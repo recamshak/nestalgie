@@ -70,6 +70,10 @@ pub fn setEnabled(self: *Self, enabled: bool, memory: anytype) void {
     }
 }
 
+pub fn getSample(self: *const Self) u8 {
+    return self.output;
+}
+
 /// Whether sample bytes remain to be fetched, reported by bit 4 of `$4015`.
 pub fn isActive(self: *const Self) bool {
     return self.bytes_remaining > 0;
@@ -82,8 +86,7 @@ pub fn advance(self: *Self, cycles: u32, memory: anytype) u32 {
     const span = self.timer.advance(cycles, period_cycles);
     const output: u32 = self.output;
     if (self.isIdle()) {
-        // Only the position in the output cycle moves, so that a restarted sample keeps hardware timing.
-        self.bits_remaining = @intCast((self.bits_remaining - 1 + 8 - span.steps % 8) % 8 + 1);
+        self.skipOutputSteps(span.steps);
         return output * cycles;
     }
     var sum = output * span.cycles_before_first_step;
@@ -93,6 +96,13 @@ pub fn advance(self: *Self, cycles: u32, memory: anytype) u32 {
         sum += @as(u32, self.output) * cycles_at_level;
     }
     return sum;
+}
+
+/// Moves the position in the output cycle by `steps` without playing them, so that a restarted sample keeps hardware timing.
+fn skipOutputSteps(self: *Self, steps: u32) void {
+    // `bits_remaining - 1` counts down from 7 to 0 and wraps around to 7.
+    const steps_left_in_cycle = self.bits_remaining - 1;
+    self.bits_remaining = @intCast((steps_left_in_cycle + 8 - steps % 8) % 8 + 1);
 }
 
 /// Silenced with no byte waiting, the output steps change nothing until a sample restarts.

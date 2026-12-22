@@ -187,7 +187,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.scheduleNextEvent();
             // Priming the filter with the power-up level keeps a silent APU at exactly 0.
             const pulse_index = self.pulse1.getSample() + self.pulse2.getSample();
-            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample(), self.dmc.output);
+            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample(), self.dmc.getSample());
             self.dc_blocker.previous_input = mix(pulse_index, tnd_index, 1);
             return self;
         }
@@ -327,8 +327,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         fn advanceChannels(self: *Self, cycles: u32) void {
             self.pulse_index_sum += self.pulse1.advance(cycles) + self.pulse2.advance(cycles);
+            const dmc_interrupt_was_set = self.dmc.interrupt;
             self.tnd_index_sum += tndIndex(self.triangle.advance(cycles), self.noise.advance(cycles), self.dmc.advance(cycles, self.bus));
-            if (self.dmc.interrupt) self.updateIrqLine();
+            if (self.dmc.interrupt != dmc_interrupt_was_set) self.updateIrqLine();
             self.elapsed_cycles += cycles;
             self.sequence_tick += @intCast(cycles);
         }
