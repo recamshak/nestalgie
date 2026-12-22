@@ -12,24 +12,21 @@ const fps_log_interval_us = std.time.us_per_s;
 
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
-bands: Lcd.Bands,
 audio_buffer: [512]i16 = undefined,
 frames_since_log: u32 = 0,
 skipped_frames_since_log: u32 = 0,
 last_log_us: i64,
 
 pub fn init() idf.Error!Self {
-    const lcd, const bands = try Lcd.init();
-    return .{ .lcd = lcd, .bands = bands, .last_log_us = idf.c.esp_timer_get_time() };
+    return .{ .lcd = try .init(), .last_log_us = idf.c.esp_timer_get_time() };
 }
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u16 {
-    if (Lcd.Bands.startsBand(y)) Lcd.waitForFreeBandBuffer();
-    return self.bands.scanline(y);
+    return self.lcd.beginScanline(y);
 }
 
 pub fn endScanline(self: *Self, y: u8) void {
-    if (self.bands.endScanline(y)) |band| self.lcd.drawBand(band);
+    self.lcd.endScanline(y);
 }
 
 pub fn swapAudioBuffer(self: *Self, _: []i16) []i16 {

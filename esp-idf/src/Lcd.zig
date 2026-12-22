@@ -1,4 +1,5 @@
 //! ST7789 SPI panel in landscape, 320×240, with the 256-pixel picture centered horizontally.
+//! The PPU writes scanlines straight into the DMA band buffers that the panel is fed from.
 const std = @import("std");
 const idf = @import("idf.zig");
 const c = idf.c;
@@ -6,13 +7,14 @@ const band_buffers = @import("band_buffers.zig");
 
 const Lcd = @This();
 
-pub const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
+const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
 
 const panel_width = 320;
 const picture_x = (panel_width - band_buffers.width) / 2;
 const spi_host = c.SPI2_HOST;
 
 panel: c.esp_lcd_panel_handle_t,
+bands: Bands,
 
 /// Color transfers handed to the SPI driver. Only the emulator task writes it.
 var transfers_queued: u32 = 0;
@@ -20,7 +22,7 @@ var transfers_queued: u32 = 0;
 var transfers_completed: std.atomic.Value(u32) = .init(0);
 
 /// Sets up the panel, clears the columns beside the picture and allocates the band buffers.
-pub fn init() idf.Error!struct { Lcd, Bands } {
+pub fn init() idf.Error!Lcd {
     const bus_config: c.spi_bus_config_t = .{
         .unnamed_0 = .{ .mosi_io_num = c.CONFIG_NESTALGIE_LCD_PIN_MOSI },
         .unnamed_1 = .{ .miso_io_num = -1 },
@@ -50,17 +52,17 @@ pub fn init() idf.Error!struct { Lcd, Bands } {
         .data_endian = c.LCD_RGB_DATA_ENDIAN_LITTLE,
         .bits_per_pixel = 16,
     };
-    var lcd: Lcd = .{ .panel = null };
-    try idf.check(c.esp_lcd_new_panel_st7789(io, @ptrCast(&panel_config), &lcd.panel));
-    try idf.check(c.esp_lcd_panel_reset(lcd.panel));
-    try idf.check(c.esp_lcd_panel_init(lcd.panel));
-    try idf.check(c.esp_lcd_panel_swap_xy(lcd.panel, true));
-    try idf.check(c.esp_lcd_panel_mirror(lcd.panel, false, true));
+    var panel: c.esp_lcd_panel_handle_t = null;
+    try idf.check(c.esp_lcd_new_panel_st7789(io, @ptrCast(&panel_config), &panel));
+    try idf.check(c.esp_lcd_panel_reset(panel));
+    try idf.check(c.esp_lcd_panel_init(panel));
+    try idf.check(c.esp_lcd_panel_swap_xy(panel, true));
+    try idf.check(c.esp_lcd_panel_mirror(panel, false, true));
 
-    const bands: Bands = .init(.{ try allocateBandBuffer(), try allocateBandBuffer() });
-    try lcd.clearSideColumns(bands.buffers[0]);
-    try idf.check(c.esp_lcd_panel_disp_on_off(lcd.panel, true));
-    return .{ lcd, bands };
+    const lcd: Lcd = .{ .panel = panel, .bands = .init(.{ try allocateBandBuffer(), try allocateBandBuffer() }) };
+    try lcd.clearSideColumns(lcd.bands.buffers[0]);
+    try idf.check(c.esp_lcd_panel_disp_on_off(panel, true));
+    return lcd;
 }
 
 fn allocateBandBuffer() idf.Error!*Bands.Buffer {
@@ -87,28 +89,35 @@ pub fn isBusy() bool {
     return transfersInFlight() != 0;
 }
 
-/// Blocks until the band buffer about to be written is no longer read by a transfer.
-/// `esp_lcd_panel_draw_bitmap` already drains the previous transfer before it queues a band, so this
-/// returns immediately with the current IDF SPI driver. It keeps the buffer reuse independent of that detail.
-pub fn waitForFreeBandBuffer() void {
-    while (transfersInFlight() >= Bands.buffer_count) std.atomic.spinLoopHint();
+pub fn beginScanline(self: *Lcd, y: u8) *band_buffers.Scanline {
+    // `esp_lcd_panel_draw_bitmap` drains the previous transfer before it queues a band, so with the
+    // current IDF SPI driver this never waits. It keeps the buffer reuse independent of that driver detail.
+    if (Bands.startsBand(y)) {
+        while (transfersInFlight() >= Bands.buffer_count) std.atomic.spinLoopHint();
+    }
+    return self.bands.scanline(y);
 }
 
-pub fn drawBand(self: Lcd, band: band_buffers.Band) void {
+/// Sends the band that scanline `y` completes.
+pub fn endScanline(self: *Lcd, y: u8) void {
+    const band = self.bands.endScanline(y) orelse return;
     self.draw(picture_x, band.y_start, picture_x + band_buffers.width, band.y_end, band.rows.ptr) catch |err|
         std.debug.panic("cannot send band {d}..{d} to the LCD: {t}", .{ band.y_start, band.y_end, err });
 }
 
 fn draw(self: Lcd, x_start: c_int, y_start: usize, x_end: c_int, y_end: usize, pixels: *const anyopaque) idf.Error!void {
-    transfers_queued +%= 1;
     try idf.check(c.esp_lcd_panel_draw_bitmap(self.panel, x_start, @intCast(y_start), x_end, @intCast(y_end), pixels));
+    // Only this task reads the counters, so a transfer that completes before this increment is never seen as negative.
+    transfers_queued +%= 1;
 }
 
 fn transfersInFlight() u32 {
     return transfers_queued -% transfers_completed.load(.acquire);
 }
 
-fn onColorTransferDone(_: c.esp_lcd_panel_io_handle_t, _: [*c]c.esp_lcd_panel_io_event_data_t, _: ?*anyopaque) callconv(.c) bool {
-    transfers_completed.store(transfers_completed.raw +% 1, .release);
+/// The SPI interrupt is IRAM-safe (`CONFIG_SPI_MASTER_ISR_IN_IRAM`), so its callback lives in IRAM too.
+fn onColorTransferDone(_: c.esp_lcd_panel_io_handle_t, _: [*c]c.esp_lcd_panel_io_event_data_t, _: ?*anyopaque) linksection(".iram1.nestalgie_lcd") callconv(.c) bool {
+    // A load and a store instead of `fetchAdd`, because this interrupt is the only writer.
+    transfers_completed.store(transfers_completed.load(.monotonic) +% 1, .release);
     return false;
 }

@@ -2,8 +2,10 @@ menu "Nestalgie LCD"
 
     config NESTALGIE_LCD_PIN_CS
         int "ST7789 CS GPIO"
-        range 0 48
+        range -1 48
         default 5
+        help
+            -1 leaves the chip select line unused.
 
     config NESTALGIE_LCD_PIN_DC
         int "ST7789 DC GPIO"
