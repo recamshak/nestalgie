@@ -17,4 +17,5 @@ test {
     _ = @import("./apu/pulse.zig");
     _ = @import("./apu/timer.zig");
     _ = @import("./apu/noise.zig");
+    _ = @import("./apu/dmc.zig");
 }

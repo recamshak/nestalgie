@@ -36,6 +36,7 @@ pub fn Nes(comptime Frontend: type) type {
                 0x0000 => self.internal_ram[address & 0x07FF],
                 0x2000 => self.ppu.read_u8(address),
                 0x4000 => switch (address) {
+                    0x4015 => self.apu.readStatus(self.total_cpu_cycles),
                     0x4016 => self.controller.readController1(),
                     0x4017 => self.controller.readController2(),
                     else => 0, // TODO: add missing mappings

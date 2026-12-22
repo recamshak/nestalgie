@@ -3,7 +3,7 @@ const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
 const length_counter_loads = @import("./apu/length_counter.zig").loads;
 const Noise = @import("./apu/noise.zig");
-const Dmc = @import("./apu/dmc.zig").Dmc;
+const Dmc = @import("./apu/dmc.zig");
 
 const FrameCtrlPayload = packed struct(u8) {
     _padding: u6 = 0,
@@ -67,8 +67,8 @@ fn interpolate(table: []const i32, index_sum: u32, window_cycles: u32) i32 {
     return table[whole] + ((table[whole + 1] - table[whole]) * fraction >> mixer_index_fraction_bits);
 }
 
-fn tndIndex(triangle: u32, noise: u32) u32 {
-    return 3 * triangle + 2 * noise;
+fn tndIndex(triangle: u32, noise: u32, dmc: u32) u32 {
+    return 3 * triangle + 2 * noise + dmc;
 }
 
 fn mix(pulse_index_sum: u32, tnd_index_sum: u32, window_cycles: u32) i32 {
@@ -144,9 +144,13 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         pulse2: Pulse = .{},
         triangle: Triangle = .{},
         noise: Noise = .{},
-        dmc: Dmc(Bus) = .{ .bus = undefined },
+        dmc: Dmc = .{},
+        /// Frame IRQ flag, reported by bit 6 of `$4015`.
+        frame_interrupt: bool = false,
 
         cpu: *Cpu,
+        /// Memory the DMC fetches its sample bytes from.
+        bus: *Bus,
         frontend: *Frontend,
         /// CPU cycle the APU has run up to.
         elapsed_cycles: u64 = 0,
@@ -174,7 +178,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             var self: Self = .{
                 .cpu = cpu,
                 .frontend = frontend,
-                .dmc = .{ .bus = bus },
+                .bus = bus,
                 .sample_rate = audio.sample_rate,
                 .sample_window_cycles = first_window_cycles,
                 .sample_window_end = first_window_cycles,
@@ -183,7 +187,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.scheduleNextEvent();
             // Priming the filter with the power-up level keeps a silent APU at exactly 0.
             const pulse_index = self.pulse1.getSample() + self.pulse2.getSample();
-            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample());
+            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample(), self.dmc.output);
             self.dc_blocker.previous_input = mix(pulse_index, tnd_index, 1);
             return self;
         }
@@ -222,10 +226,39 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 0x400C => self.noise.writeControl(@bitCast(value)),
                 0x400E => self.noise.writeModeAndPeriod(@bitCast(value)),
                 0x400F => self.noise.writeLength(@bitCast(value)),
+                0x4010 => {
+                    self.dmc.writeControl(@bitCast(value));
+                    self.updateIrqLine();
+                },
+                0x4011 => self.dmc.writeOutputLevel(value),
+                0x4012 => self.dmc.writeSampleAddress(value),
+                0x4013 => self.dmc.writeSampleLength(value),
                 0x4015 => self.writeStatus(@bitCast(value)),
                 0x4017 => self.writeFrameCounter(@bitCast(value)),
                 else => {},
             }
+        }
+
+        /// Reads `$4015` at CPU cycle `cycle`, which clears the frame IRQ flag.
+        pub fn readStatus(self: *Self, cycle: u64) u8 {
+            self.catchUp(cycle);
+            const status: StatusPayload = .{
+                .enable_pulse1 = self.pulse1.length_counter > 0,
+                .enable_pulse2 = self.pulse2.length_counter > 0,
+                .enable_triangle = self.triangle.length_counter > 0,
+                .enable_noise = self.noise.length_counter > 0,
+                .enable_dmc = self.dmc.isActive(),
+                .frame_interrupt = self.frame_interrupt,
+                .dmc_interrupt = self.dmc.interrupt,
+            };
+            self.frame_interrupt = false;
+            self.updateIrqLine();
+            return @bitCast(status);
+        }
+
+        /// The APU drives the CPU IRQ line while its frame or DMC IRQ flag is set.
+        fn updateIrqLine(self: *Self) void {
+            self.cpu.set_irq(@intFromBool(self.frame_interrupt or self.dmc.interrupt));
         }
 
         fn writeTriangleControl(self: *Self, value: u8) void {
@@ -256,13 +289,18 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             if (!value.enable_pulse2) self.pulse2.length_counter = 0;
             self.triangle.setEnabled(value.enable_triangle);
             self.noise.setEnabled(value.enable_noise);
+            self.dmc.setEnabled(value.enable_dmc, self.bus);
+            self.updateIrqLine();
         }
 
         /// Restarts the sequencer at the write cycle, and in 5-step mode clocks every unit at once.
         fn writeFrameCounter(self: *Self, value: FrameCtrlPayload) void {
             self.sequencer_mode = value.sequencer_mode;
             self.disable_interrupt = value.disable_frame_interrupt;
-            if (self.disable_interrupt) self.cpu.set_irq(0);
+            if (self.disable_interrupt) {
+                self.frame_interrupt = false;
+                self.updateIrqLine();
+            }
             self.sequence_tick = 0;
             if (self.sequencer_mode == .FiveSteps) {
                 self.clockQuarterFrame();
@@ -289,7 +327,8 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         fn advanceChannels(self: *Self, cycles: u32) void {
             self.pulse_index_sum += self.pulse1.advance(cycles) + self.pulse2.advance(cycles);
-            self.tnd_index_sum += tndIndex(self.triangle.advance(cycles), self.noise.advance(cycles));
+            self.tnd_index_sum += tndIndex(self.triangle.advance(cycles), self.noise.advance(cycles), self.dmc.advance(cycles, self.bus));
+            if (self.dmc.interrupt) self.updateIrqLine();
             self.elapsed_cycles += cycles;
             self.sequence_tick += @intCast(cycles);
         }
@@ -326,7 +365,10 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             } else return;
             if (step.quarter_frame) self.clockQuarterFrame();
             if (step.half_frame) self.clockHalfFrame();
-            if (step.frame_irq and !self.disable_interrupt) self.cpu.set_irq(1);
+            if (step.frame_irq and !self.disable_interrupt) {
+                self.frame_interrupt = true;
+                self.updateIrqLine();
+            }
             if (step.last) self.sequence_tick = 0;
         }
     };
@@ -561,4 +603,82 @@ test "setting the inhibit bit clears a raised frame IRQ" {
     try std.testing.expectEqual(1, system.nes.cpu.irq);
     apu.writeRegister(29830, 0x4017, 0x40);
     try std.testing.expectEqual(0, system.nes.cpu.irq);
+}
+
+/// Writes `level` to `$4011` at `write_offset` cycles into the second sample window and returns that window's sample.
+fn sampleWithDmcLevelAt(write_offset: u32, level: u8) !i16 {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    apu.catchUp(apu.sample_window_end);
+    const window_start = apu.elapsed_cycles;
+    const window_end = apu.sample_window_end;
+    try std.testing.expectEqual(second_sample_window_cycles, window_end - window_start);
+
+    apu.writeRegister(window_start + write_offset, 0x4011, level);
+    apu.catchUp(window_end);
+    try std.testing.expectEqual(2, apu.audio_buffer_fill);
+    return apu.audio_buffer[1];
+}
+
+test "a $4011 write in the middle of a sample window changes that sample in proportion to when it happens" {
+    try std.testing.expectEqual(0, try sampleWithDmcLevelAt(second_sample_window_cycles, 0x7F));
+    const full_window_sample = try sampleWithDmcLevelAt(0, 0x7F);
+    try std.testing.expect(full_window_sample > 8000);
+
+    // A small level keeps the nonlinear `tnd_table` close to a straight line.
+    const small_level = 0x08;
+    const small_full_window_sample = try sampleWithDmcLevelAt(0, small_level);
+    var previous_sample: i16 = std.math.maxInt(i16);
+    for (0..second_sample_window_cycles + 1) |write_offset| {
+        const cycles_at_level: i32 = @intCast(second_sample_window_cycles - write_offset);
+        const expected = @divTrunc(small_full_window_sample * cycles_at_level, second_sample_window_cycles);
+        const sample = try sampleWithDmcLevelAt(@intCast(write_offset), small_level);
+        try std.testing.expect(sample < previous_sample);
+        try std.testing.expect(@abs(sample - expected) * 100 <= small_full_window_sample);
+        previous_sample = sample;
+    }
+}
+
+test "reading $4015 reports active length counters and the DMC, and clears only the frame IRQ flag" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    apu.writeRegister(0, 0x4015, 0x0A); // pulse 2 and noise
+    apu.writeRegister(0, 0x4007, 0x08); // length index 1
+    apu.writeRegister(0, 0x400F, 0x08);
+    apu.writeRegister(0, 0x4010, 0x8F); // IRQ enabled, fastest rate
+    apu.writeRegister(0, 0x4013, 0x01); // 17 bytes
+    apu.writeRegister(0, 0x4015, 0x1A); // and the DMC
+    try std.testing.expectEqual(0x1A, apu.readStatus(0));
+
+    // The DMC fetches its first byte at once and its 17th at the end of its 16th output cycle.
+    // Output steps of the fastest rate happen at cycles 1, 55, 109, ...
+    const dmc_finish_cycle = 1 + 54 * (8 * 16 - 1);
+    try std.testing.expectEqual(0x1A, apu.readStatus(dmc_finish_cycle - 1));
+    try std.testing.expectEqual(0, system.nes.cpu.irq);
+    try std.testing.expectEqual(0x8A, apu.readStatus(dmc_finish_cycle));
+    try std.testing.expectEqual(1, system.nes.cpu.irq);
+
+    try std.testing.expectEqual(0xCA, apu.readStatus(29830));
+    try std.testing.expectEqual(0x8A, apu.readStatus(29830));
+    try std.testing.expectEqual(1, system.nes.cpu.irq);
+
+    // Writing $4015 clears the DMC IRQ flag.
+    apu.writeRegister(29830, 0x4015, 0x0A);
+    try std.testing.expectEqual(0x0A, apu.readStatus(29830));
+    try std.testing.expectEqual(0, system.nes.cpu.irq);
+}
+
+test "a CPU read of $4015 reaches the APU" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+        0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
+        0xAD, 0x15, 0x40, 0x85, 0x00, // LDA $4015; STA $00
+        0x4C, 0x0F, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    for (0..20) |_| _ = system.nes.stepCpu();
+    try std.testing.expectEqual(0x01, system.nes.internal_ram[0]);
 }
