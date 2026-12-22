@@ -1,6 +1,7 @@
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
+const Benchmark = @import("Benchmark.zig");
 const Frontend = @import("Frontend.zig");
 const Profiler = @import("Profiler.zig");
 
@@ -15,6 +16,7 @@ var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
 export fn app_main() void {
+    if (Benchmark.enabled) Benchmark.run(rom);
     frontend = Frontend.init() catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});

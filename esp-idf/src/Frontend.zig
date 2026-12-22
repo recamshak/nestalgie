@@ -16,7 +16,7 @@ palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
 audio: Audio,
 frames_since_log: u32 = 0,
-skipped_frames_since_log: u32 = 0,
+drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
 
 pub fn init() idf.Error!Self {
@@ -45,10 +45,13 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     const now_us = idf.c.esp_timer_get_time();
     const elapsed_us = now_us - self.last_log_us;
     if (elapsed_us >= fps_log_interval_us) {
-        const fps = @as(f32, @floatFromInt(self.frames_since_log)) * std.time.us_per_s / @as(f32, @floatFromInt(elapsed_us));
-        std.log.info("{d:.1} FPS, {d} of {d} frames skipped, {d} audio underruns", .{ fps, self.skipped_frames_since_log, self.frames_since_log, self.audio.takeUnderruns() });
+        std.log.info("{d:.1} FPS emulated, {d:.1} FPS drawn, {d} audio underruns", .{
+            framesPerSecond(self.frames_since_log, elapsed_us),
+            framesPerSecond(self.drawn_frames_since_log, elapsed_us),
+            self.audio.takeUnderruns(),
+        });
         self.frames_since_log = 0;
-        self.skipped_frames_since_log = 0;
+        self.drawn_frames_since_log = 0;
         self.last_log_us = now_us;
     }
     self.frames_since_log += 1;
@@ -57,10 +60,14 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
 }
 
 /// Skips the frame while the last band of the previous one is still in flight.
-pub fn drawNextFrame(self: *Self) bool {
-    if (!Lcd.isBusy()) return true;
-    self.skipped_frames_since_log += 1;
-    return false;
+pub fn drawNextFrame(_: *Self) bool {
+    return !Lcd.isBusy();
 }
 
-pub fn presentFrame(_: *Self) void {}
+pub fn presentFrame(self: *Self) void {
+    self.drawn_frames_since_log += 1;
+}
+
+fn framesPerSecond(frames: u32, elapsed_us: i64) f32 {
+    return @as(f32, @floatFromInt(frames)) * std.time.us_per_s / @as(f32, @floatFromInt(elapsed_us));
+}

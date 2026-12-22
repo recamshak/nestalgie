@@ -10,26 +10,18 @@ import glob
 import json
 import os
 import re
-import subprocess
 import sys
-import time
 
-import serial
-from serial.tools import list_ports
-
+import board
 import profile_report
 
-PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-BUILD_DIR = os.path.join(PROJECT_DIR, "build-profile")
-ESPRESSIF_USB_VID = 0x303A
+BUILD_DIR = os.path.join(board.PROJECT_DIR, "build-profile")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("duration", type=parse_duration, nargs="?", help="capture length such as 30, 30s or 2m")
-    parser.add_argument("-p", "--port", default=os.environ.get("ESPPORT"), help="serial port, found by USB vendor ID when omitted")
-    parser.add_argument("--rom", help="iNES ROM, relative to esp-idf/. CMake caches it in the build directory.")
-    parser.add_argument("--no-flash", action="store_true", help="capture from the firmware this script flashed last")
+    board.add_arguments(parser)
     parser.add_argument("--input", help="analyze a saved capture instead of running the board")
     parser.add_argument("--top", type=int, default=40, help="rows per table")
     parser.add_argument("--folded", help="also write folded stacks for flamegraph.pl, inferno or speedscope")
@@ -41,9 +33,9 @@ def main():
         with open(args.input, encoding="utf-8", errors="replace") as capture_file:
             lines = capture_file.readlines()
     else:
-        port = args.port or find_port()
+        port = args.port or board.find_port()
         if not args.no_flash:
-            build_and_flash(port, args.rom)
+            board.build_and_flash(port, args.rom, BUILD_DIR, "sdkconfig.profile")
         capture_path = os.path.join(BUILD_DIR, "profile.log")
         lines = capture(port, args.duration, capture_path)
         print(f"Saved the capture to {capture_path}", file=sys.stderr)
@@ -67,55 +59,11 @@ def parse_duration(text):
     return float(match[1]) * (60 if match[2] == "m" else 1)
 
 
-def build_and_flash(port, rom):
-    command = [
-        "idf.py", "-C", PROJECT_DIR, "-B", BUILD_DIR,
-        f"-DSDKCONFIG={os.path.join(BUILD_DIR, 'sdkconfig')}",
-        "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.profile",
-    ]
-    if rom:
-        command.append(f"-DROM={rom}")
-    if subprocess.run([*command, "-p", port, "build", "flash"], stdout=sys.stderr).returncode != 0:
-        sys.exit("idf.py build flash failed")
-
-
-def find_port():
-    ports = [p.device for p in list_ports.comports() if p.vid == ESPRESSIF_USB_VID]
-    if not ports:
-        sys.exit("No Espressif serial port found. Pass --port.")
-    return ports[0]
-
-
 def capture(port, duration, capture_path):
-    connection = open_without_reset(port)
-    received = bytearray()
-    deadline = time.monotonic() + duration
-    with connection:
-        while time.monotonic() < deadline:
-            received += connection.read(connection.in_waiting or 1)
-    with open(capture_path, "wb") as capture_file:
-        capture_file.write(received)
-    return received.decode("utf-8", errors="replace").splitlines(keepends=True)
-
-
-def open_without_reset(port):
-    """Leaves DTR and RTS low, which would otherwise reset the chip. The USB Serial/JTAG port re-enumerates after
-    the reset that ends flashing, so opening retries for a few seconds."""
-    connection = serial.Serial()
-    connection.port = port
-    connection.baudrate = 115200
-    connection.timeout = 0.2
-    connection.dtr = False
-    connection.rts = False
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            connection.open()
-            return connection
-        except serial.SerialException:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.1)
+    lines = list(board.read_lines(port, duration))
+    with open(capture_path, "w", encoding="utf-8") as capture_file:
+        capture_file.writelines(lines)
+    return lines
 
 
 def firmware_elfs():

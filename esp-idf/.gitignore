@@ -6,3 +6,4 @@ zig-pkg
 managed_components
 build-profile/
 __pycache__
+build-benchmark/

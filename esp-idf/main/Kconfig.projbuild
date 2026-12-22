@@ -123,3 +123,16 @@ menu "Nestalgie profiler"
             report shows the dropped ticks. A larger batch avoids them at high sample rates.
 
 endmenu
+
+menu "Nestalgie benchmark"
+
+    config NESTALGIE_BENCHMARK
+        bool "Run the headless benchmark instead of the emulator"
+        depends on !NESTALGIE_PROFILER
+        default n
+        help
+            Measures the cycles per frame of Super Mario Bros. without the LCD and I2S, and prints
+            them to the console. benchmark.py captures them. Without this option no benchmark
+            code is compiled in.
+
+endmenu
