@@ -13,4 +13,5 @@ test {
     _ = @import("./ppu.zig");
     _ = @import("./nes.zig");
     _ = @import("./apu.zig");
+    _ = @import("./apu/pulse.zig");
 }

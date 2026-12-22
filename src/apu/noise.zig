@@ -3,7 +3,7 @@ const Envelope = @import("./envelope.zig").Envelope;
 
 mode: u1 = 0,
 shift_register: u15 = 1,
-envelope: Envelope = .{ .constant = 0 },
+envelope: Envelope = .{},
 period: u12 = 0,
 counter: u12 = 0,
 length_counter: u8 = 0,

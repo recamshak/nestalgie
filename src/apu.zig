@@ -1,38 +1,15 @@
 const std = @import("std");
 const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
-const Envelope = @import("./apu/envelope.zig");
+const Envelope = @import("./apu/envelope.zig").Envelope;
+const length_counter_loads = @import("./apu/length_counter.zig").loads;
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig").Dmc;
-
-const EnvelopePayload = packed struct(u6) {
-    // if disabled is true then this is the volume, otherwise it's the period
-    period_or_volume: u4 = 0,
-    disabled: bool = false,
-    loop: bool = false,
-};
-
-const PulseCtrlPayload = packed struct(u8) {
-    envelope: EnvelopePayload = .{},
-    duty: Pulse.Duty = .one_eighth,
-};
-
-pub const SweepPayload = packed struct(u8) {
-    shift: u3 = 0,
-    negate: bool = false,
-    period: u3 = 0,
-    enabled: bool = false,
-};
 
 const FrameCtrlPayload = packed struct(u8) {
     _padding: u6 = 0,
     disable_frame_interrupt: bool = false,
     sequencer_mode: SequencerMode,
-};
-
-const LengthAndTimerHi = packed struct(u8) {
-    timer_hi: u3,
-    length_index: u5,
 };
 
 const NoiseModeAndPeriodPayload = packed struct(u8) {
@@ -46,8 +23,8 @@ const NoiseLengthPayload = packed struct(u8) {
     length_index: u5,
 };
 
-const NoiseEnveleopPayload = packed struct(u8) {
-    envelope: EnvelopePayload,
+const NoiseControl = packed struct(u8) {
+    envelope: Envelope.Control,
     _padding: u2,
 };
 
@@ -65,25 +42,6 @@ const StatusPayload = packed struct(u8) {
 const SequencerMode = enum(u1) {
     FourSteps = 0,
     FiveSteps = 1,
-};
-
-const length_counters = [32]u8{
-    0x0A, 0xFE,
-    0x14, 0x02,
-    0x28, 0x04,
-    0x50, 0x06,
-    0xA0, 0x08,
-    0x3C, 0x0A,
-    0x0E, 0x0C,
-    0x1A, 0x0E,
-    0x0C, 0x10,
-    0x18, 0x12,
-    0x30, 0x14,
-    0x60, 0x16,
-    0xC0, 0x18,
-    0x48, 0x1A,
-    0x10, 0x1C,
-    0x20, 0x1E,
 };
 
 const cpu_clock_hz: u32 = 1_789_773;
@@ -176,71 +134,37 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         pub fn write_frame_counter(_: *Self) void {}
 
         // 0x4000
-        pub fn write_pulse1_ctrl(self: *Self, value: PulseCtrlPayload) void {
-            self.pulse1.envelope = if (value.envelope.disabled)
-                .{ .constant = value.envelope.period_or_volume }
-            else
-                .{ .decay = .{
-                    .counter = value.envelope.period_or_volume,
-                    .period = value.envelope.period_or_volume,
-                    .repeat = value.envelope.loop,
-                } };
-            self.pulse1.length_counter_halt = value.envelope.loop;
-            self.pulse1.setDuty(value.duty);
+        pub fn write_pulse1_ctrl(self: *Self, value: Pulse.Control) void {
+            self.pulse1.writeControl(value);
         }
         // 0x4001
-        pub fn write_pulse1_sweep(self: *Self, value: SweepPayload) void {
-            self.pulse1.sweep = .{
-                .enabled = value.enabled,
-                .mode = if (value.negate) .ones_complement else .increase,
-                .shift = value.shift,
-                .period = value.period,
-                .counter = value.period,
-            };
+        pub fn write_pulse1_sweep(self: *Self, value: Pulse.SweepControl) void {
+            self.pulse1.writeSweep(value, .ones_complement);
         }
         // 0x4002
         pub fn write_pulse1_timer_lo(self: *Self, value: u8) void {
-            self.pulse1.period = self.pulse1.period & 0x700 | value;
+            self.pulse1.writeTimerLow(value);
         }
         // 0x4003
-        pub fn write_pulse1_timer_hi(self: *Self, value: LengthAndTimerHi) void {
-            self.pulse1.period = self.pulse1.period & 0x0FF | @as(u11, value.timer_hi) << 8;
-            self.pulse1.length_counter = length_counters[value.length_index];
-            self.pulse1.envelope.reset();
+        pub fn write_pulse1_timer_hi(self: *Self, value: Pulse.TimerHigh) void {
+            self.pulse1.writeTimerHigh(value);
         }
 
         // 0x4004
-        pub fn write_pulse2_ctrl(self: *Self, value: PulseCtrlPayload) void {
-            self.pulse2.envelope = if (value.envelope.disabled)
-                .{ .constant = value.envelope.period_or_volume }
-            else
-                .{ .decay = .{
-                    .counter = value.envelope.period_or_volume,
-                    .period = value.envelope.period_or_volume,
-                    .repeat = value.envelope.loop,
-                } };
-            self.pulse2.length_counter_halt = value.envelope.loop;
-            self.pulse2.setDuty(value.duty);
+        pub fn write_pulse2_ctrl(self: *Self, value: Pulse.Control) void {
+            self.pulse2.writeControl(value);
         }
         // 0x4005
-        pub fn write_pulse2_sweep(self: *Self, value: SweepPayload) void {
-            self.pulse2.sweep = .{
-                .enabled = value.enabled,
-                .mode = if (value.negate) .twos_complement else .increase,
-                .shift = value.shift,
-                .period = value.period,
-                .counter = value.period,
-            };
+        pub fn write_pulse2_sweep(self: *Self, value: Pulse.SweepControl) void {
+            self.pulse2.writeSweep(value, .twos_complement);
         }
         // 0x4006
         pub fn write_pulse2_timer_lo(self: *Self, value: u8) void {
-            self.pulse2.period = self.pulse2.period & 0x700 | value;
+            self.pulse2.writeTimerLow(value);
         }
         // 0x4007
-        pub fn write_pulse2_timer_hi(self: *Self, value: LengthAndTimerHi) void {
-            self.pulse2.period = self.pulse2.period & 0x0FF | @as(u11, value.timer_hi) << 8;
-            self.pulse2.length_counter = length_counters[value.length_index];
-            self.pulse2.envelope.reset();
+        pub fn write_pulse2_timer_hi(self: *Self, value: Pulse.TimerHigh) void {
+            self.pulse2.writeTimerHigh(value);
         }
 
         // 0x4008
@@ -259,22 +183,15 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
             if (self.triangle.enabled) {
                 const length_index: u5 = @truncate(value >> 3);
-                self.triangle.length_counter = length_counters[length_index];
+                self.triangle.length_counter = length_counter_loads[length_index];
             }
 
             self.triangle.linear_counter_reload_flag = true;
         }
 
         // 0x400C
-        pub fn write_noise_ctrl(self: *Self, value: NoiseEnveleopPayload) void {
-            self.noise.envelope = if (value.envelope.disabled)
-                .{ .constant = value.envelope.period_or_volume }
-            else
-                .{ .decay = .{
-                    .counter = value.envelope.period_or_volume,
-                    .period = value.envelope.period_or_volume,
-                    .repeat = value.envelope.loop,
-                } };
+        pub fn write_noise_ctrl(self: *Self, value: NoiseControl) void {
+            self.noise.envelope.control = value.envelope;
         }
 
         // 0x400E
@@ -285,9 +202,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         // 0x400F
         pub fn write_noise_length(self: *Self, value: NoiseLengthPayload) void {
             if (self.noise.enabled) {
-                self.noise.length_counter = length_counters[value.length_index];
+                self.noise.length_counter = length_counter_loads[value.length_index];
             }
-            self.noise.envelope.reset();
+            self.noise.envelope.restart();
         }
 
         pub fn write_dmc_ctrl(_: *Self) void {}
@@ -312,10 +229,10 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.disable_interrupt = value.disable_frame_interrupt;
         }
 
-        pub fn clock_envelops(self: *Self) void {
-            self.pulse1.envelope.tick();
-            self.pulse2.envelope.tick();
-            self.noise.envelope.tick();
+        pub fn clock_envelopes(self: *Self) void {
+            self.pulse1.envelope.clock();
+            self.pulse2.envelope.clock();
+            self.noise.envelope.clock();
         }
 
         pub fn clock_all_channels(self: *Self) void {
@@ -373,7 +290,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             switch (self.sequence_tick) {
                 // step 1
                 7457 => {
-                    self.clock_envelops();
+                    self.clock_envelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FiveSteps) {
                         self.clock_length_counter_and_sweep_units();
@@ -381,7 +298,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 },
                 // step 2
                 14915 => {
-                    self.clock_envelops();
+                    self.clock_envelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FourSteps) {
                         self.clock_length_counter_and_sweep_units();
@@ -389,7 +306,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 },
                 // step 3
                 22372 => {
-                    self.clock_envelops();
+                    self.clock_envelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FiveSteps) {
                         self.clock_length_counter_and_sweep_units();
@@ -397,7 +314,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 },
                 // step 4
                 29830 => {
-                    self.clock_envelops();
+                    self.clock_envelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FourSteps) {
                         self.clock_length_counter_and_sweep_units();
