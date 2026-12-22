@@ -112,6 +112,7 @@ fn lockTexture(self: *Self) LockedTexture {
     if (!c.SDL_LockTexture(self.screen_texture, null, &pixels, &pitch)) {
         std.debug.panic("Couldn't lock screen texture: {s}", .{c.SDL_GetError()});
     }
+    std.debug.assert(pitch >= width * @sizeOf(u32) and @rem(pitch, @alignOf(u32)) == 0);
     const texture = LockedTexture{ .pixels = @ptrCast(pixels.?), .pitch = @intCast(pitch) };
     self.locked_texture = texture;
     return texture;

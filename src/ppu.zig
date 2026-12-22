@@ -220,7 +220,7 @@ pub fn PPU(
             @memset(&self.pixel_transparent, true);
         }
 
-        /// Writes every pixel of `pixels`.
+        /// Writes every pixel because frontend scanline memory starts undefined and is never read back.
         fn drawBackground(self: *Self, pixels: *[256]Color) void {
             if (!self.mask.show_background_in_leftmost_8_pixels) {
                 @memset(pixels[0..8], self.frontend.palette[self.palette[0]]);
