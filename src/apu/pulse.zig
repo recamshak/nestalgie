@@ -1,4 +1,6 @@
 const Envelope = @import("./envelope.zig").Envelope;
+const Timer = @import("./timer.zig").Timer;
+const Sequence = @import("./timer.zig").Sequence;
 const length_counter_loads = @import("./length_counter.zig").loads;
 
 pub const Duty = enum(u2) {
@@ -42,15 +44,15 @@ pub const SweepMode = enum {
     twos_complement,
 };
 
-/// Indexed by duty, then by sequencer step. The sequencer steps downward from 0, so it plays index 0, 7, 6, ..., 1.
-const duty_sequences = [4][8]u1{
-    .{ 0, 1, 0, 0, 0, 0, 0, 0 },
-    .{ 0, 1, 1, 0, 0, 0, 0, 0 },
-    .{ 0, 1, 1, 1, 1, 0, 0, 0 },
-    .{ 1, 0, 0, 1, 1, 1, 1, 1 },
+/// Indexed by duty, then by sequencer step, in play order. `$4003` and `$4007` restart the sequencer at step 0.
+const duty_sequences = [4]Sequence(8){
+    .init(.{ 0, 0, 0, 0, 0, 0, 0, 1 }),
+    .init(.{ 0, 0, 0, 0, 0, 0, 1, 1 }),
+    .init(.{ 0, 0, 0, 0, 1, 1, 1, 1 }),
+    .init(.{ 1, 1, 1, 1, 1, 1, 0, 0 }),
 };
 
-period_counter: u16 = 0,
+timer: Timer = .{},
 period: u16 = 0,
 envelope: Envelope = .{},
 sweep: Sweep = .{},
@@ -89,12 +91,14 @@ pub fn writeTimerHigh(self: *Self, value: TimerHigh) void {
     self.envelope.restart();
 }
 
-pub fn tick(self: *Self) void {
-    self.period_counter -|= 1;
-    if (self.period_counter == 0) {
-        self.period_counter = self.period;
-        self.sequencer_step -%= 1;
-    }
+/// Runs `cycles` CPU cycles and returns the sum of the output level over them.
+pub fn advance(self: *Self, cycles: u32) u32 {
+    // The timer clocks every second CPU cycle and steps the sequencer every `period` clocks.
+    const period_cycles = 2 * @as(u32, @max(self.period, 1));
+    const span = self.timer.advance(cycles, period_cycles);
+    defer self.sequencer_step +%= @truncate(span.steps);
+    if (self.isMuted()) return 0;
+    return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)].spanSum(self.sequencer_step, span, period_cycles);
 }
 
 pub fn clockLengthCounter(self: *Self) void {
@@ -123,9 +127,13 @@ pub fn clockSweep(self: *Self) void {
     // TODO: check https://forums.nesdev.org/viewtopic.php?p=1402&sid=51e61abf6df9a49d6c7b9f63bdf26092#p1402
 }
 
-pub fn getSample(self: *Self) u8 {
-    if (self.length_counter == 0 or self.period < 8 or self.period > 0x07FF) return 0;
-    return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)][self.sequencer_step];
+fn isMuted(self: *const Self) bool {
+    return self.length_counter == 0 or self.period < 8 or self.period > 0x07FF;
+}
+
+pub fn getSample(self: *const Self) u8 {
+    if (self.isMuted()) return 0;
+    return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)].levels[self.sequencer_step];
 }
 
 const testing = @import("std").testing;
@@ -137,20 +145,54 @@ fn startedTone(duty: Duty) Self {
     pulse.writeControl(.{ .envelope = .{ .volume_or_period = 15, .constant_volume = true }, .duty = duty });
     pulse.writeTimerLow(started_tone_period);
     pulse.writeTimerHigh(.{ .period_high = 0, .length_index = 1 });
-    // The first tick finds the timer divider at 0, so it steps once and aligns later steps on `started_tone_period` ticks.
-    pulse.tick();
+    // The timer starts one cycle from a step, so this aligns later steps on `started_tone_step_cycles`.
+    _ = pulse.advance(1);
     return pulse;
 }
 
-fn advanceSteps(pulse: *Self, steps: usize) void {
-    for (0..steps * started_tone_period) |_| pulse.tick();
+const started_tone_step_cycles = 2 * started_tone_period;
+const started_tone_wave_cycles = 8 * started_tone_step_cycles;
+
+fn advanceSteps(pulse: *Self, steps: u32) void {
+    _ = pulse.advance(steps * started_tone_step_cycles);
 }
 
 fn expectSameWaveform(expected: *Self, actual: *Self) !void {
-    for (0..64) |_| {
-        expected.tick();
-        actual.tick();
+    for (0..128) |_| {
+        _ = expected.advance(1);
+        _ = actual.advance(1);
         try testing.expectEqual(expected.getSample(), actual.getSample());
+    }
+}
+
+test "a pulse tone of known period makes two waveform transitions per wave" {
+    const wave_count = 10;
+    for ([_]Duty{ .one_eighth, .one_quarter, .one_half, .three_quarter }) |duty| {
+        var pulse = startedTone(duty);
+        var transitions: usize = 0;
+        var previous_level = pulse.getSample();
+        for (0..wave_count * started_tone_wave_cycles) |_| {
+            _ = pulse.advance(1);
+            if (pulse.getSample() != previous_level) transitions += 1;
+            previous_level = pulse.getSample();
+        }
+        try testing.expectEqual(2 * wave_count, transitions);
+    }
+}
+
+test "a pulse tone advanced in uneven batches sums its exact high time" {
+    const wave_count = 10;
+    const high_steps_per_wave = [_]u32{ 1, 2, 4, 6 };
+    for ([_]Duty{ .one_eighth, .one_quarter, .one_half, .three_quarter }, high_steps_per_wave) |duty, high_steps| {
+        var pulse = startedTone(duty);
+        var level_sum: u32 = 0;
+        var remaining_cycles: u32 = wave_count * started_tone_wave_cycles;
+        while (remaining_cycles > 0) {
+            const batch_cycles = @min(remaining_cycles, 37);
+            level_sum += pulse.advance(batch_cycles);
+            remaining_cycles -= batch_cycles;
+        }
+        try testing.expectEqual(15 * wave_count * high_steps * started_tone_step_cycles, level_sum);
     }
 }
 

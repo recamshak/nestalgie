@@ -1,9 +1,8 @@
-const math = @import("std").math;
-
-const std = @import("std");
+const Timer = @import("./timer.zig").Timer;
+const Sequence = @import("./timer.zig").Sequence;
 
 timer_period: u11 = 0,
-timer_value: u11 = 0,
+timer: Timer = .{},
 
 linear_counter: u7 = 0,
 linear_counter_reload_value: u7 = 0,
@@ -16,10 +15,10 @@ enabled: bool = false,
 
 const Self = @This();
 
-const sequence_table = [_]u4{
+const sequence: Sequence(32) = .init(.{
     15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5,  4,  3,  2,  1,  0,
     0,  1,  2,  3,  4,  5,  6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-};
+});
 
 pub fn clockLengthCounter(self: *Self) void {
     if (self.enabled and !self.control_flag and self.length_counter > 0) {
@@ -39,20 +38,17 @@ pub fn clockLinearCounter(self: *Self) void {
     }
 }
 
-pub fn tick(self: *Self) void {
-    if (self.timer_value == 0) {
-        self.timer_value = self.timer_period;
-
-        if (self.linear_counter > 0 and self.length_counter > 0) {
-            self.sequencer_step +%= 1;
-        }
-    } else {
-        self.timer_value -= 1;
-    }
+/// Runs `cycles` CPU cycles and returns the sum of the output level over them.
+pub fn advance(self: *Self, cycles: u32) u32 {
+    const period_cycles = @as(u32, self.timer_period) + 1;
+    const span = self.timer.advance(cycles, period_cycles);
+    if (self.linear_counter == 0 or self.length_counter == 0) return self.getSample() * cycles;
+    defer self.sequencer_step +%= @truncate(span.steps);
+    return sequence.spanSum(self.sequencer_step, span, period_cycles);
 }
 
-pub fn getSample(self: *const Self) u4 {
-    return sequence_table[self.sequencer_step];
+pub fn getSample(self: *const Self) u8 {
+    return sequence.levels[self.sequencer_step];
 }
 
 pub fn setEnabled(self: *Self, enabled: bool) void {

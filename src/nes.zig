@@ -56,27 +56,13 @@ pub fn Nes(comptime Frontend: type) type {
                 0x0000 => self.internal_ram[address & 0x07FF] = value,
                 0x2000 => self.ppu.write_u8(address, value),
                 0x4000 => switch (address) {
-                    0x4000 => self.apu.write_pulse1_ctrl(@bitCast(value)),
-                    0x4001 => self.apu.write_pulse1_sweep(@bitCast(value)),
-                    0x4002 => self.apu.write_pulse1_timer_lo(value),
-                    0x4003 => self.apu.write_pulse1_timer_hi(@bitCast(value)),
-                    0x4004 => self.apu.write_pulse2_ctrl(@bitCast(value)),
-                    0x4005 => self.apu.write_pulse2_sweep(@bitCast(value)),
-                    0x4006 => self.apu.write_pulse2_timer_lo(value),
-                    0x4007 => self.apu.write_pulse2_timer_hi(@bitCast(value)),
-                    0x4008 => self.apu.write_triangle_ctrl(value),
-                    0x400A => self.apu.write_triangle_timer_lo(value),
-                    0x400B => self.apu.write_triangle_timer_hi(value),
-                    0x400C => self.apu.write_noise_ctrl(@bitCast(value)),
-                    0x400E => self.apu.write_noise_period(@bitCast(value)),
-                    0x400F => self.apu.write_noise_length(@bitCast(value)),
+                    0x4000...0x4013, 0x4015 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
                     0x4014 => {
                         const base_address = @as(u16, value) << 8;
                         const p = self.getPointer(base_address);
                         self.ppu.dmaCopy(p);
                         self.oam_dma_pending = true;
                     },
-                    0x4015 => self.apu.write_status(@bitCast(value)),
                     0x4016 => self.controller.latch(self.frontend.fetchController1()),
                     else => {},
                 },
@@ -131,7 +117,6 @@ pub fn Nes(comptime Frontend: type) type {
                 const ppu_dots, end_of_frame = self.ppu.progress();
                 while (self.cpu_lead_dots < ppu_dots) {
                     const cpu_cycles = self.stepCpu();
-                    self.apu.run(cpu_cycles);
                     self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
                 }
                 self.cpu_lead_dots -= ppu_dots;
@@ -139,6 +124,7 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
+        /// APU register writes take effect at the first cycle of the instruction.
         pub fn stepCpu(self: *Self) u32 {
             var cycles: u32 = self.cpu.execute_next_op();
             if (self.oam_dma_pending) {
@@ -148,6 +134,7 @@ pub fn Nes(comptime Frontend: type) type {
                 cycles += oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
             }
             self.total_cpu_cycles += cycles;
+            self.apu.catchUpIfDue(self.total_cpu_cycles);
             return cycles;
         }
     };
@@ -235,30 +222,30 @@ test "a ROM shorter than its header declares is rejected" {
 const ntsc_cpu_cycles_per_frame = 29780.5;
 const ntsc_cpu_cycles_per_frame_without_rendering = 341.0 * 262.0 / @as(f64, dots_per_cpu_cycle);
 
-/// Runs `frame_count` frames and returns the CPU cycles the APU received, net of
+/// Runs `frame_count` frames and returns the CPU cycles run, net of
 /// the cycles the CPU ran ahead of the PPU at the end of the last frame.
-fn apuCyclesOverFrames(program: []const u8, frame_count: u32) !f64 {
+fn cpuCyclesOverFrames(program: []const u8, frame_count: u32) !f64 {
     const rom = buildRom(0, 1, program);
     var system: HeadlessNes = undefined;
     try system.init(&rom);
     for (0..frame_count) |_| system.nes.run_one_frame();
     const cpu_lead_cycles = @as(f64, @floatFromInt(system.nes.cpu_lead_dots)) / dots_per_cpu_cycle;
-    return @as(f64, @floatFromInt(system.nes.apu.elapsed_cycles)) - cpu_lead_cycles;
+    return @as(f64, @floatFromInt(system.nes.total_cpu_cycles)) - cpu_lead_cycles;
 }
 
 const enable_background = [_]u8{ 0xA9, 0x08, 0x8D, 0x01, 0x20 }; // LDA #$08; STA $2001
 
-test "with rendering enabled the APU receives 29780.5 CPU cycles per frame" {
+test "with rendering enabled the CPU runs 29780.5 cycles per frame" {
     const frame_count = 60;
-    const cycles = try apuCyclesOverFrames(&enable_background ++ [_]u8{
+    const cycles = try cpuCyclesOverFrames(&enable_background ++ [_]u8{
         0x4C, 0x05, 0xC1, // JMP *
     }, frame_count);
     try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame, cycles, 1);
 }
 
-test "with repeated OAM DMA the APU receives 29780.5 CPU cycles per frame" {
+test "with repeated OAM DMA the CPU runs 29780.5 cycles per frame" {
     const frame_count = 60;
-    const cycles = try apuCyclesOverFrames(&enable_background ++ [_]u8{
+    const cycles = try cpuCyclesOverFrames(&enable_background ++ [_]u8{
         0xA9, 0x02, 0x8D, 0x14, 0x40, // LDA #$02; STA $4014
         0x4C, 0x05, 0xC1, // JMP $C105
     }, frame_count);
@@ -267,7 +254,7 @@ test "with repeated OAM DMA the APU receives 29780.5 CPU cycles per frame" {
 
 test "with rendering disabled every frame lasts 341 x 262 PPU dots" {
     const frame_count = 60;
-    const cycles = try apuCyclesOverFrames(&.{
+    const cycles = try cpuCyclesOverFrames(&.{
         0x4C, 0x00, 0xC1, // JMP *
     }, frame_count);
     try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame_without_rendering, cycles, 1);

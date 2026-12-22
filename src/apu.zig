@@ -71,6 +71,27 @@ const pulse_table = mixerTable(31, 95.52, 8128.0);
 /// Indexed by `3 * triangle + 2 * noise + dmc`.
 const tnd_table = mixerTable(203, 163.67, 24329.0);
 
+const mixer_index_fraction_bits = 8;
+/// Longest sample window for which `interpolate` stays within `u32`.
+const max_sample_window_cycles = std.math.maxInt(u32) / (tnd_table.len << mixer_index_fraction_bits);
+
+/// Looks up the mixer table at the average index over a sample window, interpolating between entries.
+fn interpolate(table: []const i32, index_sum: u32, window_cycles: u32) i32 {
+    const index = (index_sum << mixer_index_fraction_bits) / window_cycles;
+    const whole = index >> mixer_index_fraction_bits;
+    const fraction: i32 = @intCast(index & ((1 << mixer_index_fraction_bits) - 1));
+    if (fraction == 0) return table[whole];
+    return table[whole] + ((table[whole + 1] - table[whole]) * fraction >> mixer_index_fraction_bits);
+}
+
+fn tndIndex(triangle: u32, noise: u32) u32 {
+    return 3 * triangle + 2 * noise;
+}
+
+fn mix(pulse_index_sum: u32, tnd_index_sum: u32, window_cycles: u32) i32 {
+    return interpolate(&pulse_table, pulse_index_sum, window_cycles) + interpolate(&tnd_table, tnd_index_sum, window_cycles);
+}
+
 /// Integer one-pole high-pass filter that removes the mixer's DC offset.
 const DcBlocker = struct {
     const fraction_bits = 8;
@@ -88,6 +109,10 @@ const DcBlocker = struct {
     }
 };
 
+/// Values of `sequence_tick` at which the frame sequencer steps.
+const sequencer_step_ticks = [_]u16{ 7457, 14915, 22372, 29830, 37287 };
+
+/// Runs lazily. `catchUp` advances every channel in one batch up to the next sample, frame sequencer step or register write.
 pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type {
     return struct {
         const Self = @This();
@@ -106,11 +131,20 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         cpu: *Cpu,
         frontend: *Frontend,
+        /// CPU cycle the APU has run up to.
         elapsed_cycles: u64 = 0,
+        /// CPU cycle of the next sample or frame sequencer step.
+        next_event_cycle: u64 = 0,
 
         sample_rate: u32,
-        /// Sum of `sample_rate` per CPU cycle, less `cpu_clock_hz` per emitted sample.
+        /// `sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
         sample_phase: u32 = 0,
+        sample_window_cycles: u32,
+        /// CPU cycle at which the current sample window ends and its sample is emitted.
+        sample_window_end: u64,
+        /// Sums over the current sample window of the `pulse_table` index and the `tnd_table` index.
+        pulse_index_sum: u32 = 0,
+        tnd_index_sum: u32 = 0,
         audio_buffer: []i16,
         audio_buffer_fill: usize = 0,
         dc_blocker: DcBlocker = .{ .previous_input = 0 },
@@ -118,66 +152,74 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         pub fn init(cpu: *Cpu, bus: *Bus, frontend: *Frontend, audio: AudioOutput) Self {
             std.debug.assert(audio.buffer.len > 0);
             std.debug.assert(audio.sample_rate > 0 and audio.sample_rate < cpu_clock_hz);
+            const first_window_cycles = std.math.divCeil(u32, cpu_clock_hz, audio.sample_rate) catch unreachable;
+            std.debug.assert(first_window_cycles <= max_sample_window_cycles);
             var self: Self = .{
                 .cpu = cpu,
                 .frontend = frontend,
                 .dmc = .{ .bus = bus },
                 .sample_rate = audio.sample_rate,
+                .sample_window_cycles = first_window_cycles,
+                .sample_window_end = first_window_cycles,
                 .audio_buffer = audio.buffer,
             };
+            self.scheduleNextEvent();
             // Priming the filter with the power-up level keeps a silent APU at exactly 0.
-            self.dc_blocker.previous_input = self.mix();
+            const pulse_index = self.pulse1.getSample() + self.pulse2.getSample();
+            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample());
+            self.dc_blocker.previous_input = mix(pulse_index, tnd_index, 1);
             return self;
         }
 
-        pub fn read_status(_: *Self) void {}
-        pub fn write_frame_counter(_: *Self) void {}
-
-        // 0x4000
-        pub fn write_pulse1_ctrl(self: *Self, value: Pulse.Control) void {
-            self.pulse1.writeControl(value);
-        }
-        // 0x4001
-        pub fn write_pulse1_sweep(self: *Self, value: Pulse.SweepControl) void {
-            self.pulse1.writeSweep(value, .ones_complement);
-        }
-        // 0x4002
-        pub fn write_pulse1_timer_lo(self: *Self, value: u8) void {
-            self.pulse1.writeTimerLow(value);
-        }
-        // 0x4003
-        pub fn write_pulse1_timer_hi(self: *Self, value: Pulse.TimerHigh) void {
-            self.pulse1.writeTimerHigh(value);
+        /// Runs the APU up to `cycle` if a sample or a frame sequencer step is due by then.
+        pub inline fn catchUpIfDue(self: *Self, cycle: u64) void {
+            if (cycle >= self.next_event_cycle) self.catchUp(cycle);
         }
 
-        // 0x4004
-        pub fn write_pulse2_ctrl(self: *Self, value: Pulse.Control) void {
-            self.pulse2.writeControl(value);
-        }
-        // 0x4005
-        pub fn write_pulse2_sweep(self: *Self, value: Pulse.SweepControl) void {
-            self.pulse2.writeSweep(value, .twos_complement);
-        }
-        // 0x4006
-        pub fn write_pulse2_timer_lo(self: *Self, value: u8) void {
-            self.pulse2.writeTimerLow(value);
-        }
-        // 0x4007
-        pub fn write_pulse2_timer_hi(self: *Self, value: Pulse.TimerHigh) void {
-            self.pulse2.writeTimerHigh(value);
+        /// Runs the APU up to `cycle`.
+        pub fn catchUp(self: *Self, cycle: u64) void {
+            while (self.elapsed_cycles < cycle) {
+                const batch_end = @min(cycle, self.next_event_cycle);
+                self.advanceChannels(@intCast(batch_end - self.elapsed_cycles));
+                if (self.elapsed_cycles == self.sample_window_end) self.emitSample();
+                self.clockSequencer();
+                self.scheduleNextEvent();
+            }
         }
 
-        // 0x4008
-        pub fn write_triangle_ctrl(self: *Self, value: u8) void {
+        /// Applies a CPU write to an APU register at CPU cycle `cycle`.
+        pub fn writeRegister(self: *Self, cycle: u64, address: u16, value: u8) void {
+            self.catchUp(cycle);
+            switch (address) {
+                0x4000 => self.pulse1.writeControl(@bitCast(value)),
+                0x4001 => self.pulse1.writeSweep(@bitCast(value), .ones_complement),
+                0x4002 => self.pulse1.writeTimerLow(value),
+                0x4003 => self.pulse1.writeTimerHigh(@bitCast(value)),
+                0x4004 => self.pulse2.writeControl(@bitCast(value)),
+                0x4005 => self.pulse2.writeSweep(@bitCast(value), .twos_complement),
+                0x4006 => self.pulse2.writeTimerLow(value),
+                0x4007 => self.pulse2.writeTimerHigh(@bitCast(value)),
+                0x4008 => self.writeTriangleControl(value),
+                0x400A => self.writeTriangleTimerLow(value),
+                0x400B => self.writeTriangleTimerHigh(value),
+                0x400C => self.noise.envelope.control = @as(NoiseControl, @bitCast(value)).envelope,
+                0x400E => self.writeNoisePeriod(@bitCast(value)),
+                0x400F => self.writeNoiseLength(@bitCast(value)),
+                0x4015 => self.writeStatus(@bitCast(value)),
+                else => {},
+            }
+        }
+
+        fn writeTriangleControl(self: *Self, value: u8) void {
             self.triangle.control_flag = (value & 0x80) != 0;
             self.triangle.linear_counter_reload_value = @truncate(value & 0x7F);
         }
-        // 0x400A
-        pub fn write_triangle_timer_lo(self: *Self, value: u8) void {
+
+        fn writeTriangleTimerLow(self: *Self, value: u8) void {
             self.triangle.timer_period = (self.triangle.timer_period & 0x700) | @as(u11, value);
         }
-        // 0x400B
-        pub fn write_triangle_timer_hi(self: *Self, value: u8) void {
+
+        fn writeTriangleTimerHigh(self: *Self, value: u8) void {
             const timer_high: u11 = @as(u11, value & 0x07) << 8;
             self.triangle.timer_period = (self.triangle.timer_period & 0x0FF) | timer_high;
 
@@ -189,31 +231,19 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.triangle.linear_counter_reload_flag = true;
         }
 
-        // 0x400C
-        pub fn write_noise_ctrl(self: *Self, value: NoiseControl) void {
-            self.noise.envelope.control = value.envelope;
-        }
-
-        // 0x400E
-        pub fn write_noise_period(self: *Self, value: NoiseModeAndPeriodPayload) void {
+        fn writeNoisePeriod(self: *Self, value: NoiseModeAndPeriodPayload) void {
             self.noise.mode = value.mode;
             self.noise.period = Noise.period_table[value.period];
         }
-        // 0x400F
-        pub fn write_noise_length(self: *Self, value: NoiseLengthPayload) void {
+
+        fn writeNoiseLength(self: *Self, value: NoiseLengthPayload) void {
             if (self.noise.enabled) {
                 self.noise.length_counter = length_counter_loads[value.length_index];
             }
             self.noise.envelope.restart();
         }
 
-        pub fn write_dmc_ctrl(_: *Self) void {}
-        pub fn write_dmc_load(_: *Self) void {}
-        pub fn write_dmc_address(_: *Self) void {}
-        pub fn write_dmc_length(_: *Self) void {}
-
-        // 0x4015
-        pub fn write_status(self: *Self, value: StatusPayload) void {
+        fn writeStatus(self: *Self, value: StatusPayload) void {
             self.pulse1.length_counter_halt = !value.enable_pulse1;
             if (!value.enable_pulse1) self.pulse1.length_counter = 0;
             self.pulse2.length_counter_halt = !value.enable_pulse2;
@@ -229,20 +259,13 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.disable_interrupt = value.disable_frame_interrupt;
         }
 
-        pub fn clock_envelopes(self: *Self) void {
+        fn clockEnvelopes(self: *Self) void {
             self.pulse1.envelope.clock();
             self.pulse2.envelope.clock();
             self.noise.envelope.clock();
         }
 
-        pub fn clock_all_channels(self: *Self) void {
-            self.pulse1.tick();
-            self.pulse2.tick();
-            self.noise.tick();
-            self.dmc.tick();
-        }
-
-        pub fn clock_length_counter_and_sweep_units(self: *Self) void {
+        fn clockLengthCountersAndSweeps(self: *Self) void {
             self.pulse1.clockLengthCounter();
             self.pulse2.clockLengthCounter();
             self.pulse1.clockSweep();
@@ -251,73 +274,71 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.noise.clockLengthCounter();
         }
 
-        fn mix(self: *Self) i32 {
-            const pulse = self.pulse1.getSample() + self.pulse2.getSample();
-            const triangle: u32 = self.triangle.getSample();
-            const noise: u32 = self.noise.getSample();
-            return pulse_table[pulse] + tnd_table[3 * triangle + 2 * noise];
+        fn advanceChannels(self: *Self, cycles: u32) void {
+            self.pulse_index_sum += self.pulse1.advance(cycles) + self.pulse2.advance(cycles);
+            self.tnd_index_sum += tndIndex(self.triangle.advance(cycles), self.noise.advance(cycles));
+            self.elapsed_cycles += cycles;
+            self.sequence_tick += @intCast(cycles);
+        }
+
+        fn scheduleNextEvent(self: *Self) void {
+            const next_step_tick = for (sequencer_step_ticks) |tick| {
+                if (tick > self.sequence_tick) break tick;
+            } else unreachable;
+            const next_step_cycle = self.elapsed_cycles + (next_step_tick - self.sequence_tick);
+            self.next_event_cycle = @min(self.sample_window_end, next_step_cycle);
         }
 
         fn emitSample(self: *Self) void {
-            self.audio_buffer[self.audio_buffer_fill] = self.dc_blocker.filter(self.mix());
+            const sample = mix(self.pulse_index_sum, self.tnd_index_sum, self.sample_window_cycles);
+            self.pulse_index_sum = 0;
+            self.tnd_index_sum = 0;
+            self.audio_buffer[self.audio_buffer_fill] = self.dc_blocker.filter(sample);
             self.audio_buffer_fill += 1;
             if (self.audio_buffer_fill == self.audio_buffer.len) {
                 self.audio_buffer = self.frontend.swapAudioBuffer(self.audio_buffer);
                 self.audio_buffer_fill = 0;
                 std.debug.assert(self.audio_buffer.len > 0);
             }
+
+            // A sample is due at the first cycle where `sample_rate × cycles` reaches `cpu_clock_hz × samples`.
+            self.sample_phase = self.sample_phase + self.sample_window_cycles * self.sample_rate - cpu_clock_hz;
+            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, self.sample_rate) catch unreachable;
+            self.sample_window_end += self.sample_window_cycles;
         }
 
-        pub fn run(self: *Self, cpu_cycles: u32) void {
-            self.elapsed_cycles += cpu_cycles;
-            for (0..cpu_cycles) |_| self.tick();
-        }
-
-        fn tick(self: *Self) void {
-            self.triangle.tick();
-            if (self.sequence_tick % 2 == 0) {
-                self.clock_all_channels();
-            }
-
-            self.sample_phase += self.sample_rate;
-            if (self.sample_phase >= cpu_clock_hz) {
-                self.sample_phase -= cpu_clock_hz;
-                self.emitSample();
-            }
-
-            // every 7457.5 ticks, progress the sequencer
-            self.sequence_tick += 1;
+        fn clockSequencer(self: *Self) void {
             switch (self.sequence_tick) {
                 // step 1
-                7457 => {
-                    self.clock_envelopes();
+                sequencer_step_ticks[0] => {
+                    self.clockEnvelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FiveSteps) {
-                        self.clock_length_counter_and_sweep_units();
+                        self.clockLengthCountersAndSweeps();
                     }
                 },
                 // step 2
-                14915 => {
-                    self.clock_envelopes();
+                sequencer_step_ticks[1] => {
+                    self.clockEnvelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FourSteps) {
-                        self.clock_length_counter_and_sweep_units();
+                        self.clockLengthCountersAndSweeps();
                     }
                 },
                 // step 3
-                22372 => {
-                    self.clock_envelopes();
+                sequencer_step_ticks[2] => {
+                    self.clockEnvelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FiveSteps) {
-                        self.clock_length_counter_and_sweep_units();
+                        self.clockLengthCountersAndSweeps();
                     }
                 },
                 // step 4
-                29830 => {
-                    self.clock_envelopes();
+                sequencer_step_ticks[3] => {
+                    self.clockEnvelopes();
                     self.triangle.clockLinearCounter();
                     if (self.sequencer_mode == .FourSteps) {
-                        self.clock_length_counter_and_sweep_units();
+                        self.clockLengthCountersAndSweeps();
                         if (!self.disable_interrupt) {
                             self.cpu.set_irq(1);
                         }
@@ -325,7 +346,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                     }
                 },
                 // step 5
-                37287 => self.sequence_tick = 0,
+                sequencer_step_ticks[4] => self.sequence_tick = 0,
                 else => {},
             }
         }
@@ -347,19 +368,17 @@ test "the sample count follows the sample rate exactly for any buffer size" {
             var system: HeadlessNes = undefined;
             try system.initWithAudio(&rom, .{ .sample_rate = sample_rate, .buffer_len = buffer_len });
             for (0..frame_count) |_| system.nes.run_one_frame();
+            system.nes.apu.catchUp(system.nes.total_cpu_cycles);
 
-            const expected = sample_rate * system.nes.apu.elapsed_cycles / cpu_clock_hz;
+            const expected = sample_rate * system.nes.total_cpu_cycles / cpu_clock_hz;
             try std.testing.expectEqual(expected, system.producedSampleCount());
         }
     }
 }
 
 test "a silent APU produces all-zero samples" {
-    const rom = buildRom(0, 1, &.{
-        0x4C, 0x00, 0xC1, // JMP *
-    });
     var system: HeadlessNes = undefined;
-    try system.init(&rom);
+    try initIdleSystem(&system);
     for (0..10) |_| system.nes.run_one_frame();
 
     const samples = system.frontend.handed_over_samples;
@@ -385,4 +404,91 @@ test "a steady pulse tone averages close to 0" {
     const average = @divTrunc(samples.sum, @as(i64, @intCast(samples.count)));
     try std.testing.expect(peak_to_peak > 4000);
     try std.testing.expect(@abs(average) * 100 < peak_to_peak);
+}
+
+const idle_rom = buildRom(0, 1, &.{
+    0x4C, 0x00, 0xC1, // JMP *
+});
+
+fn initIdleSystem(system: *HeadlessNes) !void {
+    try system.init(&idle_rom);
+}
+
+/// Starts pulse 1 on a constant volume 15 tone with period $7FF, whose output stays high for its first five steps.
+fn startHighPulse(apu: anytype, cycle: u64) void {
+    apu.writeRegister(cycle, 0x4015, 0x01);
+    apu.writeRegister(cycle, 0x4000, 0xDF); // 75% duty, constant volume 15
+    apu.writeRegister(cycle, 0x4002, 0xFF);
+    apu.writeRegister(cycle, 0x4003, 0x0F); // period $7FF, length index 1
+}
+
+/// The default 44.1 kHz sample rate puts samples at cycles 41 and 82.
+const second_sample_window_cycles = 41;
+
+/// Silences pulse 1 at `cut_offset` cycles into the second sample window and returns that window's sample.
+fn sampleWithVolumeCutAt(cut_offset: u32) !i16 {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    startHighPulse(apu, 0);
+    apu.catchUp(apu.sample_window_end);
+    const window_start = apu.elapsed_cycles;
+    const window_end = apu.sample_window_end;
+    try std.testing.expectEqual(second_sample_window_cycles, window_end - window_start);
+
+    apu.writeRegister(window_start + cut_offset, 0x4000, 0xD0); // constant volume 0
+    apu.catchUp(window_end);
+    try std.testing.expectEqual(2, apu.audio_buffer_fill);
+    return apu.audio_buffer[1];
+}
+
+test "a register write in the middle of a sample window takes effect at the cycle it was written" {
+    var previous_sample = try sampleWithVolumeCutAt(0);
+    for (1..second_sample_window_cycles + 1) |cut_offset| {
+        const sample = try sampleWithVolumeCutAt(@intCast(cut_offset));
+        try std.testing.expect(sample > previous_sample);
+        previous_sample = sample;
+    }
+}
+
+test "the frame sequencer clocks envelopes, length counters and the frame IRQ at fixed cycles in 4-step mode" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    const apu = &system.nes.apu;
+    apu.writeRegister(0, 0x4015, 0x01);
+    apu.writeRegister(0, 0x4000, 0x80); // 50% duty, decaying envelope with period 0
+    apu.writeRegister(0, 0x4003, 0x08); // length index 1 loads 254
+
+    const Clocks = struct { cycle: u64, decay_level: u4, length_counter: u8, irq: u1 };
+    const expected_after_each_step = [_]Clocks{
+        .{ .cycle = 7457, .decay_level = 15, .length_counter = 254, .irq = 0 },
+        .{ .cycle = 14915, .decay_level = 14, .length_counter = 253, .irq = 0 },
+        .{ .cycle = 22372, .decay_level = 13, .length_counter = 253, .irq = 0 },
+        .{ .cycle = 29830, .decay_level = 12, .length_counter = 252, .irq = 1 },
+        .{ .cycle = 29830 + 7457, .decay_level = 11, .length_counter = 252, .irq = 1 },
+        .{ .cycle = 29830 + 14915, .decay_level = 10, .length_counter = 251, .irq = 1 },
+    };
+    var before: Clocks = .{ .cycle = 0, .decay_level = 0, .length_counter = 254, .irq = 0 };
+    for (expected_after_each_step) |after| {
+        apu.catchUp(after.cycle - 1);
+        try std.testing.expectEqual(before.decay_level, apu.pulse1.envelope.volume());
+        try std.testing.expectEqual(before.length_counter, apu.pulse1.length_counter);
+        try std.testing.expectEqual(before.irq, system.nes.cpu.irq);
+
+        apu.catchUp(after.cycle);
+        try std.testing.expectEqual(after.decay_level, apu.pulse1.envelope.volume());
+        try std.testing.expectEqual(after.length_counter, apu.pulse1.length_counter);
+        try std.testing.expectEqual(after.irq, system.nes.cpu.irq);
+        before = after;
+    }
+}
+
+test "the frame IRQ is raised by the instruction that runs past its cycle" {
+    var system: HeadlessNes = undefined;
+    try initIdleSystem(&system);
+    while (system.nes.total_cpu_cycles < 29830) {
+        try std.testing.expectEqual(0, system.nes.cpu.irq);
+        _ = system.nes.stepCpu();
+    }
+    try std.testing.expectEqual(1, system.nes.cpu.irq);
 }
