@@ -1,0 +1,14 @@
+.{
+    .name = .nestalgie_esp_idf,
+    .version = "0.0.0",
+    .fingerprint = 0xb0c4509a123463ca, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .nestalgie = .{ .path = ".." },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

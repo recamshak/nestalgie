@@ -1,0 +1,6 @@
+build/
+sdkconfig
+sdkconfig.old
+.zig-cache
+zig-pkg
+managed_components

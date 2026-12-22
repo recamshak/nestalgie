@@ -1,0 +1,5 @@
+# Override either variable in the shell or the global mise config when the toolchains live elsewhere.
+[env]
+IDF_PATH = "{{ env.IDF_PATH | default(value=env.HOME ~ '/dev/esp-idf') }}"
+XTENSA_ZIG = "{{ env.XTENSA_ZIG | default(value=env.HOME ~ '/dev/zig-espressif/out/zig-native-native/zig') }}"
+_.source = "{{ config_root }}/idf-env.sh"
