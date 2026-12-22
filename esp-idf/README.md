@@ -18,3 +18,17 @@ idf.py -C esp-idf -DROM=../roms/smb.nes build flash monitor
 ## Test
 
 `zig build test` in this directory runs the target-independent frontend logic on the host with upstream Zig.
+
+## Profile
+
+`profiler.py` builds the firmware with `CONFIG_NESTALGIE_PROFILER` in `build-profile/`, flashes it, captures the console for the given duration and prints where CPU0 spends its time. `sdkconfig.profile` layers the profiler and a USB Serial/JTAG console over `sdkconfig.defaults`, and `build-profile/sdkconfig` holds the result, so `build/` and `sdkconfig` stay untouched.
+
+```sh
+esp-idf/profiler.py --rom ../roms/smb.nes 30s
+esp-idf/profiler.py 30s --folded /tmp/nestalgie.folded
+esp-idf/profiler.py --input esp-idf/build-profile/profile.log
+```
+
+`--rom` is needed on the first run only, because CMake caches it. The script symbolizes addresses with the ELF and toolchain recorded in `build-profile/project_description.json`, and resolves ROM functions with the ROM ELF in `ESP_ROM_ELF_DIR`. Each capture is saved to `build-profile/profile.log`, which `--input` analyzes again. The report has functions by self and total samples, source lines and instructions by self samples. Inlined functions count as their own frames, so the lines and functions of the core show through the few physical functions that `ReleaseFast` leaves. Instruction addresses match `xtensa-esp32s3-elf-objdump -d build-profile/nestalgie.elf`. `--folded` writes stacks for `flamegraph.pl`, `inferno-flamegraph` or speedscope.
+
+`src/Profiler.zig` describes the sampling and the console format. `idf.py -B build-profile menuconfig` in this directory sets the sample rate, the backtrace depth and the batch size under "Nestalgie profiler". `python3 -m unittest test_profile_report` in this directory tests the report.

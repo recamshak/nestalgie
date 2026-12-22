@@ -2,6 +2,7 @@ const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
 const Frontend = @import("Frontend.zig");
+const Profiler = @import("Profiler.zig");
 
 pub const std_options: std.Options = .{ .logFn = idf.log, .log_level = idf.log_level };
 pub const panic = std.debug.FullPanic(idf.abort);
@@ -19,5 +20,6 @@ export fn app_main() void {
         std.debug.panic("cannot load the ROM: {t}", .{err});
     nes.init(&frontend, cartridge, .{ .sample_rate = frontend.audio.sample_rate, .buffer = &frontend.audio.buffer });
     std.log.info("running a {d} byte ROM", .{rom.len});
+    if (Profiler.enabled) Profiler.start() catch |err| std.debug.panic("cannot start the profiler: {t}", .{err});
     nes.run();
 }

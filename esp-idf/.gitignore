@@ -4,3 +4,5 @@ sdkconfig.old
 .zig-cache
 zig-pkg
 managed_components
+build-profile/
+__pycache__

@@ -5,6 +5,7 @@ const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
 const Audio = @import("Audio.zig");
 const Lcd = @import("Lcd.zig");
+const Profiler = @import("Profiler.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -51,6 +52,7 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
         self.last_log_us = now_us;
     }
     self.frames_since_log += 1;
+    if (Profiler.enabled) Profiler.printFullBatch();
     return .keep_running;
 }
 

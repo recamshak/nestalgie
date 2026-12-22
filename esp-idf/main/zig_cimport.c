@@ -10,14 +10,21 @@
  */
 #include "driver/i2s_std.h"
 #include "driver/spi_master.h"
+#include "esp_cpu_utils.h"
+#include "esp_debug_helpers.h"
 #include "esp_err.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
 #include "esp_log.h"
 #include "esp_log_color.h"
+#include "esp_memory_utils.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "xtensa_context.h"
+#include <stdio.h>
 
 /* src/idf.zig declares Zig copies of these structs because translate-c cannot lay out their bitfields.
  * The Zig side asserts the same sizes. The checks run in the component build only, because translate-c

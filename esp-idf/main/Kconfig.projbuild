@@ -85,3 +85,41 @@ menu "Nestalgie audio"
             count × samples per buffer bounds the audio latency.
 
 endmenu
+
+menu "Nestalgie profiler"
+
+    config NESTALGIE_PROFILER
+        bool "Sample backtraces of the running task"
+        default n
+        select ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+        help
+            An esp_timer ISR records the backtrace of the task it interrupts on CPU0, and the
+            emulator prints full batches of samples to the console. profiler.py captures and
+            symbolizes them. Without this option no profiler code is compiled in.
+
+    config NESTALGIE_PROFILER_SAMPLE_RATE_HZ
+        int "Mean samples per second"
+        depends on NESTALGIE_PROFILER
+        range 10 10000
+        default 1000
+        help
+            Each sampling interval is drawn uniformly between half and one and a half times
+            the mean, so samples do not lock onto the frame or audio period.
+
+    config NESTALGIE_PROFILER_BACKTRACE_DEPTH
+        int "Frames per backtrace"
+        depends on NESTALGIE_PROFILER
+        range 1 64
+        default 16
+
+    config NESTALGIE_PROFILER_BATCH_SAMPLES
+        int "Samples per printed batch"
+        depends on NESTALGIE_PROFILER
+        range 16 1024
+        default 128
+        help
+            The ISR fills one batch while the emulator prints the other at the end of a frame.
+            Ticks are dropped when both are full, which biases the profile. The profiler.py
+            report shows the dropped ticks. A larger batch avoids them at high sample rates.
+
+endmenu
