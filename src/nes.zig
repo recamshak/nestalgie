@@ -7,6 +7,7 @@ const APU = @import("./apu.zig").APU;
 const AudioOutput = @import("./apu.zig").AudioOutput;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
+const FrameVideo = frontend_contract.FrameVideo;
 
 const oam_dma_cycles: u32 = 513;
 
@@ -103,18 +104,24 @@ pub fn Nes(comptime Frontend: type) type {
             self.cpu.pc = (pc_hi << 8) | pc_lo;
         }
 
-        /// The main loop of every frontend. `Frontend.swapAudioBuffer` paces it.
+        /// The main loop of every frontend. `Frontend.swapAudioBuffer` paces it,
+        /// and `Frontend.drawNextFrame` decides which frames are drawn.
         pub fn run(self: *Self) void {
             while (self.frontend.pollInput() == .keep_running) {
-                self.run_one_frame();
-                self.frontend.presentFrame();
+                if (self.frontend.drawNextFrame()) {
+                    self.run_one_frame(.draw);
+                    self.frontend.presentFrame();
+                } else {
+                    self.run_one_frame(.skip);
+                }
             }
         }
 
-        pub fn run_one_frame(self: *Self) void {
+        /// A skipped frame writes no pixels. Its audio and CPU-visible state are the same as a drawn frame.
+        pub fn run_one_frame(self: *Self, video: FrameVideo) void {
             var end_of_frame = false;
             while (!end_of_frame) {
-                const ppu_dots, end_of_frame = self.ppu.progress();
+                const ppu_dots, end_of_frame = self.ppu.progress(video);
                 while (self.cpu_lead_dots < ppu_dots) {
                     const cpu_cycles = self.stepCpu();
                     self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
@@ -156,7 +163,7 @@ test "controller input and audio samples are routed through the frontend" {
     try system.init(&rom);
     system.frontend.controller1 = .{ .a = 1 };
 
-    system.nes.run_one_frame();
+    system.nes.run_one_frame(.draw);
 
     try std.testing.expectEqual(@as(u8, 1), system.nes.internal_ram[0]);
     try std.testing.expectEqual(@as(u8, 0), system.nes.internal_ram[1]);
@@ -178,6 +185,60 @@ test "the main loop runs and presents one frame per input poll until the fronten
     try std.testing.expectApproxEqAbs(3 * ntsc_cpu_cycles_per_frame, @as(f64, @floatFromInt(system.nes.total_cpu_cycles)), 10);
 }
 
+/// Plays a pulse tone and changes its pitch on every VBlank it sees in PPUSTATUS.
+const vblank_paced_tone = [_]u8{
+    0xA9, 0x18, 0x8D, 0x01, 0x20, // LDA #$18; STA $2001
+    0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+    0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000
+    0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
+    0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
+    0x2C, 0x02, 0x20, // $C119: BIT $2002
+    0x10, 0xFB, // BPL $C119
+    0xE6, 0x00, // INC $00
+    0xA5, 0x00, 0x8D, 0x02, 0x40, // LDA $00; STA $4002
+    0x4C, 0x19, 0xC1, // JMP $C119
+};
+
+test "the main loop draws only the frames the frontend is ready for" {
+    const rom = buildRom(0, 1, &vblank_paced_tone);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    system.frontend.frames_before_stop = 6;
+    system.frontend.skip_every_other_frame = true;
+
+    system.nes.run();
+
+    try std.testing.expectEqual(@as(usize, 6), system.frontend.draw_decisions);
+    try std.testing.expectEqual(@as(usize, 3), system.frontend.presented_frames);
+    try std.testing.expectEqual(@as(usize, 3 * 240), system.frontend.drawn_scanlines);
+    try std.testing.expectApproxEqAbs(6 * ntsc_cpu_cycles_per_frame, @as(f64, @floatFromInt(system.nes.total_cpu_cycles)), 10);
+}
+
+test "skipping every other frame produces the same audio samples and CPU-visible state as drawing every frame" {
+    const rom = buildRom(0, 1, &vblank_paced_tone);
+    var drawn: HeadlessNes = undefined;
+    try drawn.init(&rom);
+    var skipping: HeadlessNes = undefined;
+    try skipping.init(&rom);
+    for ([_]*HeadlessNes{ &drawn, &skipping }) |system| system.frontend.frames_before_stop = 20;
+    skipping.frontend.skip_every_other_frame = true;
+
+    drawn.nes.run();
+    skipping.nes.run();
+
+    try std.testing.expectEqual(@as(usize, 10), skipping.frontend.presented_frames);
+    try std.testing.expect(drawn.nes.internal_ram[0] >= 19);
+    try std.testing.expect(drawn.frontend.handed_over_samples.max > 0);
+    try std.testing.expectEqual(drawn.frontend.handed_over_samples.count, skipping.frontend.handed_over_samples.count);
+    try std.testing.expectEqual(drawn.frontend.handed_over_samples.checksum.final(), skipping.frontend.handed_over_samples.checksum.final());
+    try std.testing.expectEqualSlices(i16, drawn.frontend.fillingAudioBuffer()[0..drawn.nes.apu.audio_buffer_fill], skipping.frontend.fillingAudioBuffer()[0..skipping.nes.apu.audio_buffer_fill]);
+    try std.testing.expectEqual(drawn.nes.total_cpu_cycles, skipping.nes.total_cpu_cycles);
+    try std.testing.expectEqualSlices(u8, &drawn.nes.internal_ram, &skipping.nes.internal_ram);
+    try std.testing.expectEqual(drawn.nes.ppu.status, skipping.nes.ppu.status);
+    try std.testing.expectEqual(drawn.nes.ppu.v, skipping.nes.ppu.v);
+    try std.testing.expectEqual(drawn.nes.ppu.t, skipping.nes.ppu.t);
+}
+
 test "UxROM switches PRG banks of a read-only ROM" {
     const rom = buildRom(2, 4, &.{
         0xA9, 0x02, 0x8D, 0x00, 0x80, // LDA #2; STA $8000
@@ -187,7 +248,7 @@ test "UxROM switches PRG banks of a read-only ROM" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame();
+    system.nes.run_one_frame(.draw);
 
     try std.testing.expectEqual(@as(u8, 2), system.nes.internal_ram[0]);
 }
@@ -201,7 +262,7 @@ test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame();
+    system.nes.run_one_frame(.draw);
 
     try std.testing.expectEqual(@as(u8, 0x5A), system.cartridge_memory.chr_ram[0]);
 }
@@ -228,7 +289,7 @@ fn cpuCyclesOverFrames(program: []const u8, frame_count: u32) !f64 {
     const rom = buildRom(0, 1, program);
     var system: HeadlessNes = undefined;
     try system.init(&rom);
-    for (0..frame_count) |_| system.nes.run_one_frame();
+    for (0..frame_count) |_| system.nes.run_one_frame(.draw);
     const cpu_lead_cycles = @as(f64, @floatFromInt(system.nes.cpu_lead_dots)) / dots_per_cpu_cycle;
     return @as(f64, @floatFromInt(system.nes.total_cpu_cycles)) - cpu_lead_cycles;
 }

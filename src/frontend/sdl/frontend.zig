@@ -34,6 +34,11 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     return .keep_running;
 }
 
+/// The laptop always has time to draw.
+pub fn drawNextFrame(_: *Self) bool {
+    return true;
+}
+
 pub fn presentFrame(self: *Self) void {
     self.display.render();
 }

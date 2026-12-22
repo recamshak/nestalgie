@@ -42,6 +42,10 @@ const Frontend = struct {
         return .keep_running;
     }
 
+    pub fn drawNextFrame(_: *Frontend) bool {
+        return true;
+    }
+
     pub fn presentFrame(_: *Frontend) void {}
 };
 

@@ -5,6 +5,7 @@ pub const PPU = @import("./ppu.zig").PPU;
 pub const APU = @import("./apu.zig").APU;
 pub const AudioOutput = @import("./apu.zig").AudioOutput;
 pub const LoopControl = @import("./frontend.zig").LoopControl;
+pub const FrameVideo = @import("./frontend.zig").FrameVideo;
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");

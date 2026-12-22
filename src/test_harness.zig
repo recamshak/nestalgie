@@ -15,9 +15,14 @@ pub const HeadlessFrontend = struct {
     audio_buffer_len: usize,
     filling_buffer_index: u1 = 0,
     handed_over_samples: SampleStats = .{},
+    /// Frames `Nes.run` runs, drawn or skipped, before `pollInput` stops it.
     frames_before_stop: usize = 0,
+    /// Makes `drawNextFrame` skip every other frame, starting with the second.
+    skip_every_other_frame: bool = false,
     input_polls: usize = 0,
+    draw_decisions: usize = 0,
     presented_frames: usize = 0,
+    drawn_scanlines: usize = 0,
     scanline: [256]u8 = undefined,
 
     pub const SampleStats = struct {
@@ -25,9 +30,11 @@ pub const HeadlessFrontend = struct {
         sum: i64 = 0,
         min: i16 = std.math.maxInt(i16),
         max: i16 = std.math.minInt(i16),
+        checksum: std.hash.Crc32 = .init(),
 
         fn add(self: *SampleStats, samples: []const i16) void {
             self.count += samples.len;
+            self.checksum.update(std.mem.sliceAsBytes(samples));
             for (samples) |sample| {
                 self.sum += sample;
                 self.min = @min(self.min, sample);
@@ -37,6 +44,7 @@ pub const HeadlessFrontend = struct {
     };
 
     pub fn beginScanline(self: *HeadlessFrontend, _: u8) *[256]u8 {
+        self.drawn_scanlines += 1;
         return &self.scanline;
     }
 
@@ -59,7 +67,12 @@ pub const HeadlessFrontend = struct {
 
     pub fn pollInput(self: *HeadlessFrontend) LoopControl {
         self.input_polls += 1;
-        return if (self.presented_frames < self.frames_before_stop) .keep_running else .stop;
+        return if (self.input_polls <= self.frames_before_stop) .keep_running else .stop;
+    }
+
+    pub fn drawNextFrame(self: *HeadlessFrontend) bool {
+        defer self.draw_decisions += 1;
+        return !(self.skip_every_other_frame and self.draw_decisions % 2 == 1);
     }
 
     pub fn presentFrame(self: *HeadlessFrontend) void {
