@@ -36,6 +36,24 @@ pub fn build(b: *std.Build) void {
         run_cmd.addArgs(args);
     }
 
+    const checksum_exe = b.addExecutable(.{
+        .name = "nestalgie-checksum",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/frontend/checksum/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "nestalgie", .module = mod },
+            },
+        }),
+    });
+    const checksum_step = b.step("checksum", "Print a checksum of the pixels and audio of a ROM");
+    const checksum_cmd = b.addRunArtifact(checksum_exe);
+    checksum_step.dependOn(&checksum_cmd.step);
+    if (b.args) |args| {
+        checksum_cmd.addArgs(args);
+    }
+
     // Xtensa (ESP32-S3) is not an upstream LLVM target. A 32-bit RISC-V target
     // stands in for it so that 32-bit `usize` and missing 64-bit atomics are
     // caught at compile time.
@@ -65,9 +83,11 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
         .use_lld = true,
     });
+    const checksum_tests = b.addTest(.{ .root_module = checksum_exe.root_module });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
+    test_step.dependOn(&b.addRunArtifact(checksum_tests).step);
     test_step.dependOn(freestanding_step);
 
     const cpu_tests = b.addTest(.{

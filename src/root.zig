@@ -10,6 +10,7 @@ pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
 pub const Palette = @import("./palette.zig");
+pub const smb_input_script = @import("./smb_input_script.zig");
 
 test {
     _ = @import("./palette.zig");
