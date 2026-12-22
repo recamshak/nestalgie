@@ -36,8 +36,9 @@ pub fn build(b: *std.Build) void {
         run_cmd.addArgs(args);
     }
 
-    // Xtensa (ESP32-S3) is not an upstream LLVM target, so a 32-bit RISC-V
-    // target stands in for any OS-less platform.
+    // Xtensa (ESP32-S3) is not an upstream LLVM target. A 32-bit RISC-V target
+    // stands in for it so that 32-bit `usize` and missing 64-bit atomics are
+    // caught at compile time.
     const freestanding_target = b.resolveTargetQuery(.{ .cpu_arch = .riscv32, .os_tag = .freestanding });
     const freestanding_core = b.addObject(.{
         .name = "nestalgie-freestanding",
