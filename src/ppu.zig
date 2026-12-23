@@ -90,8 +90,20 @@ const VRAMADDR = packed struct(u16) {
 
 pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
+/// Dot of a visible scanline by which `v` has moved to the next scanline.
+const scroll_update_dot = 257;
+/// An instruction with absolute addressing accesses a PPU register in its fourth cycle. The CPU runs whole
+/// instructions, so an event in the middle of a scanline applies to those that start this many dots before it.
+const register_access_delay_dots = 3 * dots_per_cpu_cycle;
 /// A fine X scroll shifts the scanline left, so 33 tiles overlap its 256 pixels.
 const tiles_per_scanline = 33;
+
+/// Part of a scanline during which the PPU state visible to the CPU does not change by itself.
+pub const Step = struct {
+    /// Dot of the current scanline up to which the CPU runs before the next step.
+    end_dot: u16,
+    completes: enum { nothing, scanline, frame },
+};
 
 pub fn PPU(
     comptime Bus: type,
@@ -134,6 +146,7 @@ pub fn PPU(
         scanline: u16 = 261,
         dot: u16 = 0,
         odd_frame: bool = false,
+        next_event: enum { scanline_start, sprite_0_hit, scroll_update } = .scanline_start,
 
         /// One bit per background pixel of the scanline, most significant bit first, set where the pixel is opaque.
         /// It starts `x` pixels left of the scanline.
@@ -321,7 +334,9 @@ pub fn PPU(
 
         /// Must run after the background of the scanline is drawn, since priority and sprite 0 hit
         /// depend on `background_opacity`. On a skipped frame it only checks sprite 0 hit.
-        fn drawSprites(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
+        /// Returns the X position of the first sprite 0 hit.
+        fn drawSprites(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) ?u8 {
+            var sprite_0_hit_x: ?u8 = null;
             const first_visible_x: usize = if (self.mask.show_sprite_in_leftmost_8_pixels) 0 else 8;
             // The opaque pixel of the lowest OAM index sprite wins even when it is behind the
             // background, which hides any higher index sprite at that pixel.
@@ -344,8 +359,8 @@ pub fn PPU(
 
                     is_covered_by_sprite[x] = true;
                     const is_background_opaque = self.isBackgroundOpaque(x);
-                    if (sprite.is_sprite_0 and is_background_opaque and x != 255) {
-                        self.status.sprite_0_hit = 1;
+                    if (sprite.is_sprite_0 and is_background_opaque and x != 255 and sprite_0_hit_x == null) {
+                        sprite_0_hit_x = @intCast(x);
                     }
                     if (video == .draw and (sprite.priority == 0 or !is_background_opaque)) {
                         const palette_index = 0x10 | @as(u5, sprite.palette) << 2 | color_index;
@@ -353,6 +368,7 @@ pub fn PPU(
                     }
                 }
             }
+            return sprite_0_hit_x;
         }
 
         fn hasSprite0(self: *Self) bool {
@@ -360,26 +376,32 @@ pub fn PPU(
         }
 
         /// Draws visible scanline `y`, or on a skipped frame computes only what the CPU can observe.
-        fn renderScanline(self: *Self, comptime video: FrameVideo, y: u8) void {
+        /// Returns the X position of the first sprite 0 hit.
+        fn renderScanline(self: *Self, comptime video: FrameVideo, y: u8) ?u8 {
+            var sprite_0_hit_x: ?u8 = null;
             const pixels: Pixels(video) = if (video == .draw) self.frontend.beginScanline(y) else {};
             if (self.renderingEnabled()) {
                 self.evaluateSprites();
                 // On a skipped frame only sprite 0 hit needs the background, so a scanline without sprite 0 skips it.
-                // The scroll update below does not depend on the background fetches. Skipping fetches assumes the
+                // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
                 // mapper does not watch PPU reads, which holds for NROM, UxROM and MMC1 but not for MMC2 or MMC3.
                 const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {
                     if (self.mask.enable_backgroud_rendering) self.drawBackground(video, pixels) else self.clearBackground(video, pixels);
                 }
-                if (self.mask.enable_sprite_rendering) self.drawSprites(video, pixels);
-
-                self.incY();
-                self.v.coarse_x_scroll = self.t.coarse_x_scroll;
-                self.v.nametable = (self.v.nametable & 2) | (self.t.nametable & 1);
+                if (self.mask.enable_sprite_rendering) sprite_0_hit_x = self.drawSprites(video, pixels);
             } else if (video == .draw) {
                 self.clearBackground(video, pixels);
             }
             if (video == .draw) self.frontend.endScanline(y);
+            return sprite_0_hit_x;
+        }
+
+        /// Moves `v` from the end of a visible scanline to the start of the next one.
+        fn updateScroll(self: *Self) void {
+            self.incY();
+            self.v.coarse_x_scroll = self.t.coarse_x_scroll;
+            self.v.nametable = (self.v.nametable & 2) | (self.t.nametable & 1);
         }
 
         fn renderingEnabled(self: *Self) bool {
@@ -463,20 +485,48 @@ pub fn PPU(
             }
         }
 
-        /// Advances by one scanline. Returns the PPU dots it takes and whether the frame ended.
+        /// Applies the next PPU event and returns the step up to the one after it.
         /// With `video == .skip` visible scanlines write no pixels and request no scanline memory,
         /// but every CPU-visible effect (status flags, NMI, scroll registers) is the same.
-        pub fn progress(self: *Self, video: FrameVideo) std.meta.Tuple(&.{ u16, bool }) {
+        pub fn progress(self: *Self, video: FrameVideo) Step {
+            switch (self.next_event) {
+                .scanline_start => return self.startScanline(video),
+                .sprite_0_hit => {
+                    self.status.sprite_0_hit = 1;
+                    return self.stepToScrollUpdate();
+                },
+                .scroll_update => {
+                    if (self.renderingEnabled()) self.updateScroll();
+                    self.scanline += 1;
+                    self.next_event = .scanline_start;
+                    return .{ .end_dot = dots_per_scanline, .completes = .scanline };
+                },
+            }
+        }
+
+        fn stepToSprite0Hit(self: *Self, x: u8) Step {
+            self.next_event = .sprite_0_hit;
+            const pixel_dot = @as(u16, x) + 1;
+            return .{ .end_dot = pixel_dot -| register_access_delay_dots, .completes = .nothing };
+        }
+
+        fn stepToScrollUpdate(self: *Self) Step {
+            self.next_event = .scroll_update;
+            return .{ .end_dot = scroll_update_dot - register_access_delay_dots, .completes = .nothing };
+        }
+
+        fn startScanline(self: *Self, video: FrameVideo) Step {
             switch (self.scanline) {
                 // visible scanlines
                 0...239 => {
                     const y: u8 = @intCast(self.scanline);
-                    switch (video) {
+                    const sprite_0_hit_x = switch (video) {
                         inline else => |v| self.renderScanline(v, y),
+                    };
+                    if (self.status.sprite_0_hit == 0) {
+                        if (sprite_0_hit_x) |x| return self.stepToSprite0Hit(x);
                     }
-
-                    self.scanline += 1;
-                    return .{ dots_per_scanline, false };
+                    return self.stepToScrollUpdate();
                 },
                 // vblank
                 240 => {
@@ -486,11 +536,11 @@ pub fn PPU(
 
                     self.scanline += 1;
                     self.odd_frame = !self.odd_frame;
-                    return .{ dots_per_scanline, false };
+                    return .{ .end_dot = dots_per_scanline, .completes = .scanline };
                 },
                 241...260 => {
                     self.scanline += 1;
-                    return .{ dots_per_scanline, self.scanline == 261 };
+                    return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == 261) .frame else .scanline };
                 },
                 // pre-render
                 261 => {
@@ -498,13 +548,10 @@ pub fn PPU(
                     self.status.sprite_0_hit = 0;
                     self.status.sprite_overflow = 0;
                     self.cpu.set_nmi(0);
-                    if (self.renderingEnabled()) {
-                        self.v.coarse_y_scroll = self.t.coarse_y_scroll;
-                        self.v.fine_y_scroll = self.t.fine_y_scroll;
-                    }
+                    if (self.renderingEnabled()) self.v = self.t;
                     self.scanline = 0;
                     const skips_last_dot = self.odd_frame and self.renderingEnabled();
-                    return .{ dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), false };
+                    return .{ .end_dot = dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), .completes = .scanline };
                 },
                 else => unreachable,
             }
@@ -623,14 +670,26 @@ fn TestSystem(comptime Frontend: type) type {
             return self.runFrame(.draw);
         }
 
-        /// Returns the first scanline after which sprite 0 hit is set, or null.
+        fn startScanline(self: *Self, scanline: u16) Step {
+            while (true) {
+                const starts_scanline = self.ppu.next_event == .scanline_start and self.ppu.scanline == scanline;
+                const step = self.ppu.progress(.draw);
+                if (starts_scanline) return step;
+            }
+        }
+
+        fn writeScrollX(self: *Self, x: u8) void {
+            self.ppu.write_u8(0x2005, x);
+            self.ppu.write_u8(0x2005, 0);
+        }
+
+        /// Returns the first scanline on which sprite 0 hit is set, or null.
         fn runFrame(self: *Self, video: FrameVideo) ?u16 {
             self.ppu.dmaCopy(&self.oam);
             var sprite_0_hit_scanline: ?u16 = null;
             while (true) {
                 const scanline = self.ppu.scanline;
-                _, const is_end_of_frame = self.ppu.progress(video);
-                if (is_end_of_frame) return sprite_0_hit_scanline;
+                if (self.ppu.progress(video).completes == .frame) return sprite_0_hit_scanline;
                 if (sprite_0_hit_scanline == null and self.ppu.status.sprite_0_hit == 1) sprite_0_hit_scanline = scanline;
             }
         }
@@ -646,6 +705,51 @@ test "sprite 0 hit is set on the first scanline where sprite 0 overlaps an opaqu
     system.setSprite(0, 84, 35, .{});
 
     try std.testing.expectEqual(@as(?u16, 40), system.renderFrame());
+}
+
+test "sprite 0 hit is set when the PPU reaches the first overlapping pixel" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 5, 1, 1);
+    system.setSprite(0, 76, 39, .{});
+    system.ppu.dmaCopy(&system.oam);
+
+    const step_before_hit = system.startScanline(40);
+    try std.testing.expectEqual(80 + 1 - register_access_delay_dots, step_before_hit.end_dot);
+    try std.testing.expectEqual(0, system.ppu.status.sprite_0_hit);
+
+    _ = system.ppu.progress(.draw);
+    try std.testing.expectEqual(1, system.ppu.status.sprite_0_hit);
+}
+
+test "a scroll written before the end of a visible scanline moves the whole next scanline" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 0, 1, 30);
+    _ = system.startScanline(40);
+    system.writeScrollX(19);
+    _ = system.renderFrame();
+
+    const backdrop: [8]u8 = @splat(FramebufferSystem.backdrop_color);
+    const background: [8]u8 = @splat(FramebufferSystem.background_color);
+    const frame = &system.frontend.frame;
+    try std.testing.expectEqualSlices(u8, &(backdrop ++ background ++ backdrop), frame[40][72..96]);
+    try std.testing.expectEqualSlices(u8, &(backdrop ++ background ++ backdrop), frame[41][53..77]);
+}
+
+test "a coarse scroll written after the scroll update of a visible scanline skips the next scanline" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 0, 1, 30);
+    _ = system.startScanline(40);
+    _ = system.ppu.progress(.draw);
+    system.writeScrollX(16);
+    _ = system.renderFrame();
+
+    const frame = &system.frontend.frame;
+    try std.testing.expectEqual(FramebufferSystem.background_color, frame[41][80]);
+    try std.testing.expectEqual(FramebufferSystem.backdrop_color, frame[42][80]);
+    try std.testing.expectEqual(FramebufferSystem.background_color, frame[42][64]);
 }
 
 test "sprite 0 hit is not set over a transparent background" {
@@ -766,8 +870,7 @@ test "coarse X wraps into the tiles and attributes of the other nametable" {
         system.ppu.write_u8(0x2005, 0);
         _ = system.renderFrame();
 
-        // Scanline 0 of the first frame precedes the first copy of the horizontal scroll from t to v.
-        const scanline = &system.frontend.frame[1];
+        const scanline = &system.frontend.frame[0];
         try std.testing.expectEqual(FramebufferSystem.backdrop_color, scanline[15]);
         try std.testing.expectEqual(0x16, scanline[16]);
         try std.testing.expectEqual(0x16, scanline[23]);

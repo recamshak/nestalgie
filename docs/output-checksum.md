@@ -16,8 +16,8 @@ ROMs are not tracked in git. The baseline ROM has SHA-256 `f61548fdf1670cffefcc4
 
 | Frames | Checksum           | CPU cycles |
 | ------ | ------------------ | ---------- |
-| 600    | `90ca6d5d33837f59` | 17868309   |
-| 6000   | `0137cd6b0627a72d` | 178683029  |
+| 600    | `f8126655764a7374` | 17868309   |
+| 6000   | `e18d309b944a8364` | 178683029  |
 
 The first 6000 frames hold gameplay up to about frame 2800, then the title screen and demo.
 

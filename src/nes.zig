@@ -33,7 +33,7 @@ pub fn Nes(comptime Frontend: type) type {
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
         total_cpu_cycles: u64 = 0,
-        /// PPU dots the CPU has run beyond the PPU. It carries into the next frame.
+        /// PPU dots the CPU has run since the start of the current scanline. The excess carries into the next scanline.
         cpu_lead_dots: u32 = 0,
 
         pub inline fn read_u8(self: *Self, address: u16) u8 {
@@ -167,27 +167,31 @@ pub fn Nes(comptime Frontend: type) type {
 
         /// Returns whether the scanline is the last one of the frame.
         pub fn runScanline(self: *Self, video: FrameVideo) bool {
-            const ppu_dots, const end_of_frame = self.ppu.progress(video);
-            while (self.cpu_lead_dots < ppu_dots) {
-                if (self.cpu.isIdle()) {
-                    self.repeatJumpUntil(ppu_dots);
-                    break;
-                }
-                const cpu_cycles = self.stepCpu();
-                self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
-            }
-            self.cpu_lead_dots -= ppu_dots;
+            const last_step = while (true) {
+                const step = self.ppu.progress(video);
+                self.runCpuUntil(step.end_dot);
+                if (step.completes != .nothing) break step;
+            };
+            self.cpu_lead_dots -= last_step.end_dot;
             // The IRQ line can rise up to one scanline late, which is unobservable because the CPU ignores it.
             // A CPU that handles IRQs has to stop at the next APU interrupt and catch up there.
             // `repeatJumpUntil` then also has to stop at that interrupt.
             self.apu.catchUp(self.total_cpu_cycles);
-            return end_of_frame;
+            return last_step.completes == .frame;
         }
 
-        /// Adds the time of the whole jumps that an idle CPU executes to reach `ppu_dots`.
-        fn repeatJumpUntil(self: *Self, ppu_dots: u32) void {
+        /// Runs whole instructions until the CPU reaches `end_dot` of the current scanline.
+        fn runCpuUntil(self: *Self, end_dot: u32) void {
+            while (self.cpu_lead_dots < end_dot) {
+                if (self.cpu.isIdle()) return self.repeatJumpUntil(end_dot);
+                self.cpu_lead_dots += self.stepCpu() * dots_per_cpu_cycle;
+            }
+        }
+
+        /// Adds the time of the whole jumps that an idle CPU executes to reach `end_dot`.
+        fn repeatJumpUntil(self: *Self, end_dot: u32) void {
             const dots_per_jump = CPU.absolute_jmp_cycles * dots_per_cpu_cycle;
-            const jumps = std.math.divCeil(u32, ppu_dots - self.cpu_lead_dots, dots_per_jump) catch unreachable;
+            const jumps = std.math.divCeil(u32, end_dot - self.cpu_lead_dots, dots_per_jump) catch unreachable;
             self.cpu_lead_dots += jumps * dots_per_jump;
             self.total_cpu_cycles += jumps * CPU.absolute_jmp_cycles;
         }
@@ -449,9 +453,12 @@ test "with rendering disabled every frame lasts 341 x 262 PPU dots" {
 
 /// Executes every jump of an idle loop, as a reference for `Nes.runScanline`.
 fn runScanlineByInstruction(nes: *Nes(test_harness.HeadlessFrontend)) void {
-    const ppu_dots, _ = nes.ppu.progress(.draw);
-    while (nes.cpu_lead_dots < ppu_dots) nes.cpu_lead_dots += nes.stepCpu() * dots_per_cpu_cycle;
-    nes.cpu_lead_dots -= ppu_dots;
+    const last_step = while (true) {
+        const step = nes.ppu.progress(.draw);
+        while (nes.cpu_lead_dots < step.end_dot) nes.cpu_lead_dots += nes.stepCpu() * dots_per_cpu_cycle;
+        if (step.completes != .nothing) break step;
+    };
+    nes.cpu_lead_dots -= last_step.end_dot;
     nes.apu.catchUp(nes.total_cpu_cycles);
 }
 
