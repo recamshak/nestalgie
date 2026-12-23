@@ -1,7 +1,8 @@
 const std = @import("std");
-const log = std.log.scoped(.ppu);
 const frontend_contract = @import("./frontend.zig");
 const FrameVideo = frontend_contract.FrameVideo;
+const ppu_memory = @import("./mapper/ppu_memory.zig");
+const PpuMemory = ppu_memory.PpuMemory;
 
 const SpriteSize = enum(u1) {
     _8x8 = 0,
@@ -89,6 +90,8 @@ const VRAMADDR = packed struct(u16) {
 
 pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
+/// A fine X scroll shifts the scanline left, so 33 tiles overlap its 256 pixels.
+const tiles_per_scanline = 33;
 
 pub fn PPU(
     comptime Bus: type,
@@ -98,14 +101,6 @@ pub fn PPU(
     return struct {
         const Self = @This();
         const Color: type = frontend_contract.Color(Frontend);
-
-        /// Two horizontally adjacent tiles. Each tile has its own palette because
-        /// the pair is not necessarily aligned on a 16-pixel attribute quadrant.
-        const Tile = struct {
-            palettes: [2][4]Color,
-            pattern_lsb: u16,
-            pattern_msb: u16,
-        };
 
         /// Scanline memory on a drawn frame. A skipped frame has none.
         fn Pixels(comptime video: FrameVideo) type {
@@ -132,7 +127,6 @@ pub fn PPU(
         sprites_count: u8 = 0,
 
         palette: [32]u6 = @splat(0),
-        tile: Tile = undefined,
 
         latch: u8 = 0,
         ppudata_read_latch: u8 = 0,
@@ -141,9 +135,9 @@ pub fn PPU(
         dot: u16 = 0,
         odd_frame: bool = false,
 
-        pattern_base_address: u16 = 0,
-
-        pixel_transparent: [256]bool = @splat(true),
+        /// One bit per background pixel of the scanline, most significant bit first, set where the pixel is opaque.
+        /// It starts `x` pixels left of the scanline.
+        background_opacity: [tiles_per_scanline]u8 = @splat(0),
 
         bus: *Bus,
         cpu: *Cpu,
@@ -176,13 +170,6 @@ pub fn PPU(
             self.v = @bitCast(self.vramAddress() +% inc);
         }
 
-        fn incCoarseX(self: *Self) void {
-            self.v.coarse_x_scroll +%= 1;
-            if (self.v.coarse_x_scroll == 0) {
-                self.v.nametable ^= 1;
-            }
-        }
-
         fn incY(self: *Self) void {
             self.v.fine_y_scroll +%= 1;
             if (self.v.fine_y_scroll == 0) {
@@ -197,112 +184,96 @@ pub fn PPU(
             }
         }
 
-        fn fetchNametable(self: *Self) u8 {
-            const address = 0x2000 | (self.v.asWord() & 0x0FFF);
-            const val = self.bus.ppu_read(address);
-            log.debug("READ NT @{X:04}=0x{X:02}", .{ address, val });
-            return val;
-        }
-
-        fn fetchAttribute(self: *Self) u8 {
-            const v = self.v.asWord();
-            const address = 0x23C0 | (v & 0x0C00) | ((v >> 4) & 0x38) | ((v >> 2) & 0x07);
-            const val = self.bus.ppu_read(address);
-            log.debug("READ AT @{X:04}=0x{X:02}", .{ address, val });
-            return val;
-        }
-
-        fn fetchPattern(self: *Self, index: u8, bit_plane: u1) u8 {
-            const address = self.pattern_base_address | @as(u16, index) << 4 | @as(u16, bit_plane) << 3 | self.v.fine_y_scroll;
-            const val = self.bus.ppu_read(address);
-            log.debug("READ BG {d}-{s} @{X:04}=0x{X:02}", .{
-                index,
-                if (bit_plane == 0) "lsb" else "msb",
-                address,
-                val,
-            });
-            return val;
+        fn backdropColor(self: *const Self) Color {
+            return self.frontend.palette[self.palette[0]];
         }
 
         fn clearBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
-            if (video == .draw) @memset(pixels, self.frontend.palette[self.palette[0]]);
-            @memset(&self.pixel_transparent, true);
+            if (video == .draw) @memset(pixels, self.backdropColor());
+            self.background_opacity = @splat(0);
         }
 
         /// Writes every pixel because frontend scanline memory starts undefined and is never read back.
-        /// On a skipped frame it only computes `pixel_transparent`.
-        fn drawBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
-            if (!self.mask.show_background_in_leftmost_8_pixels) {
-                if (video == .draw) @memset(pixels[0..8], self.frontend.palette[self.palette[0]]);
-                @memset(self.pixel_transparent[0..8], true);
-            }
+        /// On a skipped frame it only computes `background_opacity`.
+        /// Inlined into `Nes.run_one_frame`, the tile loop runs out of registers on Xtensa.
+        noinline fn drawBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
+            const memory = self.bus.ppuMemory();
+            const row = self.v;
+            const palettes = if (video == .draw) self.backgroundPalettes() else {};
+            const fine_x: usize = self.x;
+            // The first and last tiles can overhang the scanline.
+            var edge_tiles: [2][8]Color = undefined;
 
-            // A fine X scroll shifts the scanline left by self.x pixels, so 33 tiles overlap it.
-            const cell_count: usize = if (self.x == 0) 16 else 17;
-            for (0..cell_count) |cell| {
-                self.fetch2Tiles(video);
-                var from_x: u8 = 0;
-                var buffer_index: usize = cell * 16 -| self.x;
-                if (cell == 0) {
-                    if (self.mask.show_background_in_leftmost_8_pixels) {
-                        from_x = self.x;
-                    } else {
-                        from_x = @as(u8, self.x) + 8;
-                        buffer_index = 8;
-                    }
+            const pattern_table = memory.patternTable(self.ctrl.background_pattern_table_address);
+            const tile_row_offset = @as(u10, row.coarse_y_scroll) << 5;
+            const attribute_row_offset = 0x3C0 | @as(u10, row.coarse_y_scroll >> 2) << 3;
+            var nametable = memory.nametable(row.nametable);
+            var coarse_x = row.coarse_x_scroll;
+            for (&self.background_opacity, 0..) |*opacity, column| {
+                const tile_index = nametable[tile_row_offset | coarse_x];
+                const pattern_offset = @as(u12, tile_index) << 4 | row.fine_y_scroll;
+                const pattern_lsb = pattern_table[pattern_offset];
+                const pattern_msb = pattern_table[pattern_offset | 8];
+                opacity.* = pattern_lsb | pattern_msb;
+
+                if (video == .draw) {
+                    const tile_pixels = switch (column) {
+                        0 => &edge_tiles[0],
+                        tiles_per_scanline - 1 => &edge_tiles[1],
+                        else => pixels[column * 8 - fine_x ..][0..8],
+                    };
+                    const attribute = nametable[attribute_row_offset | coarse_x >> 2];
+                    const attribute_shift: u3 = @intCast((row.coarse_y_scroll & 2) << 1 | (coarse_x & 2));
+                    const palette_index: u2 = @truncate(attribute >> attribute_shift);
+                    drawTile(tile_pixels, &palettes[palette_index], pattern_lsb, pattern_msb);
                 }
-                self.drawBg(video, pixels, from_x, buffer_index);
+
+                coarse_x +%= 1;
+                if (coarse_x == 0) nametable = memory.nametable(row.nametable ^ 1);
+            }
+
+            if (video == .draw) {
+                @memcpy(pixels[0 .. 8 - fine_x], edge_tiles[0][fine_x..]);
+                @memcpy(pixels[256 - fine_x ..], edge_tiles[1][0..fine_x]);
+            }
+            if (!self.mask.show_background_in_leftmost_8_pixels) {
+                if (video == .draw) @memset(pixels[0..8], palettes[0][0]);
+                self.background_opacity[0] = 0;
+                self.background_opacity[1] &= @as(u8, 0xFF) >> self.x;
             }
         }
 
-        fn drawBg(self: *Self, comptime video: FrameVideo, pixels: Pixels(video), from_x: u8, buffer_index: usize) void {
-            const tile = &self.tile;
-            const pattern_offsets: [16]u5 = [16]u5{ 30, 14, 28, 12, 26, 10, 24, 8, 22, 6, 20, 4, 18, 2, 16, 0 };
-            // palette indexes of even pixels in a packed form with 2 bits per pixels
-            const pattern_even: u32 = (tile.pattern_msb & 0xAAAA) | ((tile.pattern_lsb & 0xAAAA) >> 1);
-            // palette indexes of odd pixels in a packed form with 2 bits per pixels
-            const pattern_odd: u32 = ((tile.pattern_msb & 0x5555) << 1) | (tile.pattern_lsb & 0x5555);
-            const pattern: u32 = pattern_even << 16 | pattern_odd;
+        fn backgroundPalettes(self: *Self) [4][4]Color {
+            var palettes: [4][4]Color = undefined;
+            for (&palettes, 0..) |*colors, palette_index| {
+                colors[0] = self.backdropColor();
+                for (colors[1..], 1..) |*color, color_index| {
+                    color.* = self.frontend.palette[self.palette[palette_index * 4 + color_index]];
+                }
+            }
+            return palettes;
+        }
 
-            const to_x = @min(16, from_x + (self.pixel_transparent.len - buffer_index));
-            for (from_x..to_x, buffer_index..) |pi, bi| {
-                const palette_idx = (pattern >> pattern_offsets[pi]) & 3;
-                if (video == .draw) pixels[bi] = tile.palettes[pi >> 3][palette_idx];
-                self.pixel_transparent[bi] = palette_idx == 0;
+        inline fn drawTile(pixels: *[8]Color, palette: *const [4]Color, pattern_lsb: u8, pattern_msb: u8) void {
+            // Blank tiles are common enough for a separate path to save time.
+            if (pattern_lsb | pattern_msb == 0) {
+                inline for (pixels) |*pixel| pixel.* = palette[0];
+                return;
+            }
+            // Color indices of the even and odd pixels, packed with 2 bits per pixel.
+            const even: u32 = (pattern_msb & 0xAA) | (pattern_lsb & 0xAA) >> 1;
+            const odd: u32 = (pattern_msb & 0x55) << 1 | (pattern_lsb & 0x55);
+            inline for (0..4) |pair| {
+                const shift = 6 - 2 * pair;
+                pixels[2 * pair] = palette[even >> shift & 3];
+                pixels[2 * pair + 1] = palette[odd >> shift & 3];
             }
         }
 
-        fn fetchTilePalette(self: *Self) [4]Color {
-            const attribute = self.fetchAttribute();
-            const attribute_shift: u3 = @truncate((self.v.coarse_y_scroll & 2) << 1 | (self.v.coarse_x_scroll & 2));
-            const palette_hi: u4 = @truncate(((attribute >> attribute_shift) & 0x03) << 2);
-            return .{
-                self.frontend.palette[self.palette[0]],
-                self.frontend.palette[self.palette[palette_hi | 1]],
-                self.frontend.palette[self.palette[palette_hi | 2]],
-                self.frontend.palette[self.palette[palette_hi | 3]],
-            };
-        }
-
-        /// A skipped frame needs no colors, so it does not fetch attributes.
-        fn fetch2Tiles(self: *Self, comptime video: FrameVideo) void {
-            const palette_left = if (video == .draw) self.fetchTilePalette() else undefined;
-            var nametable = self.fetchNametable();
-            const pattern_lsb_left: u16 = self.fetchPattern(nametable, 0);
-            const pattern_msb_left: u16 = self.fetchPattern(nametable, 1);
-            self.incCoarseX();
-
-            const palette_right = if (video == .draw) self.fetchTilePalette() else undefined;
-            nametable = self.fetchNametable();
-            const pattern_lsb_right: u16 = self.fetchPattern(nametable, 0);
-            const pattern_msb_right: u16 = self.fetchPattern(nametable, 1);
-            self.incCoarseX();
-
-            self.tile = Tile{
-                .palettes = .{ palette_left, palette_right },
-                .pattern_lsb = (pattern_lsb_left << 8) | pattern_lsb_right,
-                .pattern_msb = (pattern_msb_left << 8) | pattern_msb_right,
-            };
+        fn isBackgroundOpaque(self: *const Self, x: usize) bool {
+            const position = x + self.x;
+            const bit: u3 = @intCast(7 - position % 8);
+            return self.background_opacity[position / 8] >> bit & 1 == 1;
         }
 
         /// Sprite evaluation runs on the previous scanline, so OAM Y holds the first scanline minus one.
@@ -349,7 +320,7 @@ pub fn PPU(
         }
 
         /// Must run after the background of the scanline is drawn, since priority and sprite 0 hit
-        /// depend on `pixel_transparent`. On a skipped frame it only checks sprite 0 hit.
+        /// depend on `background_opacity`. On a skipped frame it only checks sprite 0 hit.
         fn drawSprites(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
             const first_visible_x: usize = if (self.mask.show_sprite_in_leftmost_8_pixels) 0 else 8;
             // The opaque pixel of the lowest OAM index sprite wins even when it is behind the
@@ -372,7 +343,7 @@ pub fn PPU(
                     if (color_index == 0) continue;
 
                     is_covered_by_sprite[x] = true;
-                    const is_background_opaque = !self.pixel_transparent[x];
+                    const is_background_opaque = self.isBackgroundOpaque(x);
                     if (sprite.is_sprite_0 and is_background_opaque and x != 255) {
                         self.status.sprite_0_hit = 1;
                     }
@@ -451,7 +422,6 @@ pub fn PPU(
                 // 0x2000 PPUCTRL write
                 0 => {
                     self.ctrl = @bitCast(value);
-                    self.pattern_base_address = if (self.ctrl.background_pattern_table_address == 0) 0x0000 else 0x1000;
                     self.t.nametable = self.ctrl.base_nametable_address;
                     if (!self.ctrl.vblank_nmi_enabled) self.cpu.set_nmi(0);
                 },
@@ -588,14 +558,16 @@ fn TestSystem(comptime Frontend: type) type {
         const Self = @This();
 
         const Bus = struct {
-            chr: [0x2000]u8 = @splat(0),
-            nametable: [0x400]u8 = @splat(0),
+            chr: [ppu_memory.chr_size]u8 = @splat(0),
+            vram: [ppu_memory.vram_size]u8 = @splat(0),
+            memory: PpuMemory = undefined,
+
+            pub fn ppuMemory(self: *Bus) *const PpuMemory {
+                return &self.memory;
+            }
 
             pub fn ppu_read(self: *Bus, address: u16) u8 {
-                return switch (address) {
-                    0x0000...0x1FFF => self.chr[address],
-                    else => self.nametable[address & 0x3FF],
-                };
+                return self.memory.read(address);
             }
         };
 
@@ -617,6 +589,7 @@ fn TestSystem(comptime Frontend: type) type {
 
         fn init(self: *Self) void {
             self.* = .{};
+            self.bus.memory = .init(&.{}, &self.bus.chr, &self.bus.vram);
             self.ppu = .{ .frontend = &self.frontend, .bus = &self.bus, .cpu = &self.cpu };
             @memset(self.bus.chr[opaque_tile * 16 ..][0..8], 0xFF);
             self.ppu.palette[0] = backdrop_color;
@@ -632,7 +605,7 @@ fn TestSystem(comptime Frontend: type) type {
 
         fn fillBackgroundTiles(self: *Self, tile_x: usize, tile_y: usize, width: usize, height: usize) void {
             for (tile_y..tile_y + height) |row| {
-                @memset(self.bus.nametable[row * 32 + tile_x ..][0..width], opaque_tile);
+                @memset(self.bus.vram[row * 32 + tile_x ..][0..width], opaque_tile);
             }
         }
 
@@ -754,6 +727,85 @@ test "only the first 8 sprites of a scanline are drawn and overflow is flagged" 
     try std.testing.expectEqual(@as(u1, 1), system.ppu.status.sprite_overflow);
 }
 
+test "fine X scroll shifts the background left and shows the start of a 33rd tile" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    const gradient_tile = 2;
+    system.bus.chr[gradient_tile * 16] = 0b0101_0011;
+    system.bus.chr[gradient_tile * 16 + 8] = 0b0011_0101;
+    const gradient = [8]u8{ 0x0F, 0x01, 0x02, 0x03, 0x0F, 0x02, 0x01, 0x03 };
+    system.ppu.palette[2] = 0x02;
+    system.ppu.palette[3] = 0x03;
+    @memset(system.bus.vram[0..32], gradient_tile);
+    system.bus.vram[0x400] = FramebufferSystem.opaque_tile;
+    system.ppu.write_u8(0x2005, 3);
+    system.ppu.write_u8(0x2005, 0);
+    _ = system.renderFrame();
+
+    const scanline = &system.frontend.frame[0];
+    try std.testing.expectEqualSlices(u8, gradient[3..], scanline[0..5]);
+    try std.testing.expectEqualSlices(u8, &gradient, scanline[5..13]);
+    try std.testing.expectEqualSlices(u8, &gradient, scanline[245..253]);
+    try std.testing.expectEqualSlices(u8, &@as([3]u8, @splat(FramebufferSystem.background_color)), scanline[253..256]);
+}
+
+test "coarse X wraps into the tiles and attributes of the other nametable" {
+    for ([_]u8{ 0, 1 }) |base_nametable| {
+        var system: FramebufferSystem = undefined;
+        system.init();
+        const other_nametable = system.bus.vram[@as(usize, 1 - base_nametable) * 0x400 ..][0..0x400];
+        other_nametable[0] = FramebufferSystem.opaque_tile;
+        other_nametable[0x3C0] = 0b00_00_00_10;
+        system.ppu.palette[9] = 0x16;
+        system.ppu.write_u8(0x2000, base_nametable);
+        system.ppu.write_u8(0x2005, 30 * 8);
+        system.ppu.write_u8(0x2005, 0);
+        _ = system.renderFrame();
+
+        // Scanline 0 of the first frame precedes the first copy of the horizontal scroll from t to v.
+        const scanline = &system.frontend.frame[1];
+        try std.testing.expectEqual(FramebufferSystem.backdrop_color, scanline[15]);
+        try std.testing.expectEqual(0x16, scanline[16]);
+        try std.testing.expectEqual(0x16, scanline[23]);
+        try std.testing.expectEqual(FramebufferSystem.backdrop_color, scanline[24]);
+    }
+}
+
+test "each 16-pixel quadrant of an attribute byte selects its own palette" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(4, 4, 4, 4);
+    system.bus.vram[0x3C0 + 9] = 0b00_01_10_11;
+    for ([_]u6{ 0x11, 0x12, 0x13, 0x14 }, 0..) |color, palette| system.ppu.palette[palette * 4 + 1] = color;
+    _ = system.renderFrame();
+
+    const frame = &system.frontend.frame;
+    try std.testing.expectEqual(0x14, frame[47][47]);
+    try std.testing.expectEqual(0x13, frame[47][48]);
+    try std.testing.expectEqual(0x12, frame[48][47]);
+    try std.testing.expectEqual(0x11, frame[48][48]);
+}
+
+test "the masked left 8 pixels show the backdrop and are transparent to sprites" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.ppu.write_u8(0x2001, @bitCast(PPUMASK{
+        .show_sprite_in_leftmost_8_pixels = true,
+        .enable_backgroud_rendering = true,
+        .enable_sprite_rendering = true,
+    }));
+    system.ppu.write_u8(0x2005, 3);
+    system.ppu.write_u8(0x2005, 0);
+    system.fillBackgroundTiles(0, 5, 3, 1);
+    system.setSprite(0, 4, 39, .{ .priority = 1 });
+    _ = system.renderFrame();
+
+    const backdrop: [4]u8 = @splat(FramebufferSystem.backdrop_color);
+    const sprite: [4]u8 = @splat(FramebufferSystem.sprite_colors[0]);
+    const background: [8]u8 = @splat(FramebufferSystem.background_color);
+    try std.testing.expectEqualSlices(u8, &(backdrop ++ sprite ++ background), system.frontend.frame[40][0..16]);
+}
+
 fn renderBusyScene(system: anytype) void {
     system.init();
     system.ppu.write_u8(0x2001, @bitCast(PPUMASK{
@@ -764,7 +816,7 @@ fn renderBusyScene(system: anytype) void {
     system.ppu.write_u8(0x2005, 3);
     system.ppu.write_u8(0x2005, 0);
     system.ppu.palette[5] = 0x16;
-    system.bus.nametable[0x3C0 + 9] = 0b01_01_01_01;
+    system.bus.vram[0x3C0 + 9] = 0b01_01_01_01;
     system.fillBackgroundTiles(0, 3, 32, 2);
     system.fillBackgroundTiles(4, 10, 9, 12);
     system.fillBackgroundTiles(30, 25, 2, 4);
@@ -845,6 +897,8 @@ test "sprite 0 hit is set on the same scanline whether the frame is drawn or ski
         .{ .x = 80, .y = 40, .mask = .{ .enable_sprite_rendering = true } },
         .{ .x = 78, .y = 36, .fine_x_scroll = 5 },
         .{ .x = 0, .y = 26 },
+        .{ .x = 0, .y = 26, .mask = .{ .show_sprite_in_leftmost_8_pixels = true, .enable_backgroud_rendering = true, .enable_sprite_rendering = true } },
+        .{ .x = 250, .y = 36, .fine_x_scroll = 7 },
     };
     var hit_count: usize = 0;
     for (scenes) |scene| {

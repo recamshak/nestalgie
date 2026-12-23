@@ -26,6 +26,10 @@ pub const UXROM = struct {
         self.active_prg_bank = self.prgBank(value % self.prg_bank_count);
     }
 
+    pub inline fn ppuMemory(self: *const UXROM) *const PpuMemory {
+        return &self.ppu_memory;
+    }
+
     pub inline fn ppu_read(self: *UXROM, address: u16) u8 {
         return self.ppu_memory.read(address);
     }

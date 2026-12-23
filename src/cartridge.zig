@@ -30,6 +30,13 @@ pub const Cartridge = union(enum) {
         }
     }
 
+    /// Pattern tables and nametables as currently mapped. A mapper write can change the mapping.
+    pub fn ppuMemory(self: *const Cartridge) *const ppu_memory.PpuMemory {
+        return switch (self.*) {
+            inline else => |*m| m.ppuMemory(),
+        };
+    }
+
     pub fn ppu_read(self: *Cartridge, address: u16) u8 {
         return switch (self.*) {
             inline else => |*m| m.ppu_read(address),

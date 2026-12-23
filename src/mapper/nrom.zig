@@ -12,6 +12,10 @@ pub const NROM = struct {
 
     pub inline fn write_u8(_: *NROM, _: u16, _: u8) void {}
 
+    pub inline fn ppuMemory(self: *const NROM) *const PpuMemory {
+        return &self.ppu_memory;
+    }
+
     pub inline fn ppu_read(self: *NROM, address: u16) u8 {
         return self.ppu_memory.read(address);
     }

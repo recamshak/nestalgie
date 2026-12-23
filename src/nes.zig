@@ -1,5 +1,6 @@
 const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
+const PpuMemory = @import("./mapper/ppu_memory.zig").PpuMemory;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
@@ -70,6 +71,10 @@ pub fn Nes(comptime Frontend: type) type {
                 },
                 else => self.cartridge.write_u8(address, value),
             }
+        }
+
+        pub inline fn ppuMemory(self: *const Self) *const PpuMemory {
+            return self.cartridge.ppuMemory();
         }
 
         pub inline fn ppu_read(self: *Self, address: u16) u8 {
