@@ -125,15 +125,21 @@ pub fn Nes(comptime Frontend: type) type {
 
         /// A skipped frame writes no pixels. Its audio and CPU-visible state are the same as a drawn frame.
         pub fn run_one_frame(self: *Self, video: FrameVideo) void {
-            var end_of_frame = false;
-            while (!end_of_frame) {
-                const ppu_dots, end_of_frame = self.ppu.progress(video);
-                while (self.cpu_lead_dots < ppu_dots) {
-                    const cpu_cycles = self.stepCpu();
-                    self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
-                }
-                self.cpu_lead_dots -= ppu_dots;
+            while (!self.runScanline(video)) {}
+        }
+
+        /// Returns whether the scanline is the last one of the frame.
+        pub fn runScanline(self: *Self, video: FrameVideo) bool {
+            const ppu_dots, const end_of_frame = self.ppu.progress(video);
+            while (self.cpu_lead_dots < ppu_dots) {
+                const cpu_cycles = self.stepCpu();
+                self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
             }
+            self.cpu_lead_dots -= ppu_dots;
+            // The IRQ line can rise up to one scanline late, which is unobservable because the CPU ignores it.
+            // A CPU that handles IRQs has to stop at the next APU interrupt and catch up there.
+            self.apu.catchUp(self.total_cpu_cycles);
+            return end_of_frame;
         }
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
@@ -147,7 +153,6 @@ pub fn Nes(comptime Frontend: type) type {
                 cycles += oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
             }
             self.total_cpu_cycles += cycles;
-            self.apu.catchUpIfDue(self.total_cpu_cycles);
             return cycles;
         }
     };

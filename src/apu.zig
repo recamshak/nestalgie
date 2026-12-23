@@ -192,11 +192,6 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             return self;
         }
 
-        /// Runs the APU up to `cycle` if a sample or a frame sequencer step is due by then.
-        pub inline fn catchUpIfDue(self: *Self, cycle: u64) void {
-            if (cycle >= self.next_event_cycle) self.catchUp(cycle);
-        }
-
         /// Runs the APU up to `cycle`.
         pub fn catchUp(self: *Self, cycle: u64) void {
             while (self.elapsed_cycles < cycle) {
@@ -378,6 +373,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 const test_harness = @import("./test_harness.zig");
 const buildRom = test_harness.buildRom;
 const HeadlessNes = test_harness.HeadlessNes;
+const FrameVideo = @import("./frontend.zig").FrameVideo;
 
 test "the sample count follows the sample rate exactly for any buffer size" {
     const rom = buildRom(0, 1, &.{
@@ -390,7 +386,6 @@ test "the sample count follows the sample rate exactly for any buffer size" {
             var system: HeadlessNes = undefined;
             try system.initWithAudio(&rom, .{ .sample_rate = sample_rate, .buffer_len = buffer_len });
             for (0..frame_count) |_| system.nes.run_one_frame(.draw);
-            system.nes.apu.catchUp(system.nes.total_cpu_cycles);
 
             const expected = sample_rate * system.nes.total_cpu_cycles / cpu_clock_hz;
             try std.testing.expectEqual(expected, system.producedSampleCount());
@@ -491,14 +486,32 @@ test "the frame sequencer clocks envelopes, length counters and the frame IRQ at
     });
 }
 
-test "the frame IRQ is raised by the instruction that runs past its cycle" {
+test "the frame IRQ is up by the end of the scanline that runs past its cycle" {
     var system: HeadlessNes = undefined;
     try initIdleSystem(&system);
     while (system.nes.total_cpu_cycles < 29830) {
         try std.testing.expectEqual(0, system.nes.cpu.irq);
-        _ = system.nes.stepCpu();
+        _ = system.nes.runScanline(.draw);
     }
     try std.testing.expectEqual(1, system.nes.cpu.irq);
+}
+
+test "the APU is caught up at the end of every scanline of drawn and skipped frames" {
+    const jmp_cycles = 3;
+    const max_scanline_cycles = 341 / 3 + jmp_cycles;
+    for ([_]FrameVideo{ .draw, .skip }) |video| {
+        var system: HeadlessNes = undefined;
+        try initIdleSystem(&system);
+        var scanline_count: usize = 0;
+        var end_of_frame = false;
+        while (!end_of_frame) : (scanline_count += 1) {
+            const scanline_start = system.nes.total_cpu_cycles;
+            end_of_frame = system.nes.runScanline(video);
+            try std.testing.expect(system.nes.total_cpu_cycles - scanline_start <= max_scanline_cycles);
+            try std.testing.expectEqual(system.nes.total_cpu_cycles, system.nes.apu.elapsed_cycles);
+        }
+        try std.testing.expectEqual(262, scanline_count);
+    }
 }
 
 const SequencerClocks = struct { cycle: u64, decay_level: u4, length_counter: u8, irq: u1 = 0 };

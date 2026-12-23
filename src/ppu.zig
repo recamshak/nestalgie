@@ -195,7 +195,7 @@ pub fn PPU(
 
         /// Writes every pixel because frontend scanline memory starts undefined and is never read back.
         /// On a skipped frame it only computes `background_opacity`.
-        /// Inlined into `Nes.run_one_frame`, the tile loop runs out of registers on Xtensa.
+        /// Inlined into `Nes.runScanline`, the tile loop runs out of registers on Xtensa.
         noinline fn drawBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
             const memory = self.bus.ppuMemory();
             const row = self.v;
@@ -463,7 +463,7 @@ pub fn PPU(
             }
         }
 
-        /// Advances by one or more scanlines. Returns the PPU dots they take and whether the frame ended.
+        /// Advances by one scanline. Returns the PPU dots it takes and whether the frame ended.
         /// With `video == .skip` visible scanlines write no pixels and request no scanline memory,
         /// but every CPU-visible effect (status flags, NMI, scroll registers) is the same.
         pub fn progress(self: *Self, video: FrameVideo) std.meta.Tuple(&.{ u16, bool }) {
@@ -484,9 +484,13 @@ pub fn PPU(
                     self.status.vblank = 1;
                     self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
 
-                    self.scanline = 261;
+                    self.scanline += 1;
                     self.odd_frame = !self.odd_frame;
-                    return .{ 21 * dots_per_scanline, true };
+                    return .{ dots_per_scanline, false };
+                },
+                241...260 => {
+                    self.scanline += 1;
+                    return .{ dots_per_scanline, self.scanline == 261 };
                 },
                 // pre-render
                 261 => {
