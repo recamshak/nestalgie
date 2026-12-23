@@ -92,6 +92,9 @@ pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
 /// Dot of a visible scanline by which `v` has moved to the next scanline.
 const scroll_update_dot = 257;
+/// Dot at which the sprite pattern fetches clock the scanline counter of MMC3. This holds when the background uses the
+/// pattern table at $0000 and the sprites use the one at $1000.
+const scanline_counter_dot = 260;
 /// An instruction with absolute addressing accesses a PPU register in its fourth cycle. The CPU runs whole
 /// instructions, so an event in the middle of a scanline applies to those that start this many dots before it.
 const register_access_delay_dots = 3 * dots_per_cpu_cycle;
@@ -146,7 +149,7 @@ pub fn PPU(
         scanline: u16 = 261,
         dot: u16 = 0,
         odd_frame: bool = false,
-        next_event: enum { scanline_start, sprite_0_hit, scroll_update } = .scanline_start,
+        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter } = .scanline_start,
 
         /// One bit per background pixel of the scanline, most significant bit first, set where the pixel is opaque.
         /// It starts `x` pixels left of the scanline.
@@ -217,7 +220,7 @@ pub fn PPU(
             // The first and last tiles can overhang the scanline.
             var edge_tiles: [2][8]Color = undefined;
 
-            const pattern_table = memory.patternTable(self.ctrl.background_pattern_table_address);
+            const pattern_windows = memory.patternTableWindows(self.ctrl.background_pattern_table_address);
             const tile_row_offset = @as(u10, row.coarse_y_scroll) << 5;
             const attribute_row_offset = 0x3C0 | @as(u10, row.coarse_y_scroll >> 2) << 3;
             var nametable = memory.nametable(row.nametable);
@@ -225,8 +228,10 @@ pub fn PPU(
             for (&self.background_opacity, 0..) |*opacity, column| {
                 const tile_index = nametable[tile_row_offset | coarse_x];
                 const pattern_offset = @as(u12, tile_index) << 4 | row.fine_y_scroll;
-                const pattern_lsb = pattern_table[pattern_offset];
-                const pattern_msb = pattern_table[pattern_offset | 8];
+                const pattern_window = pattern_windows[pattern_offset / ppu_memory.chr_window_size];
+                const window_offset = pattern_offset % ppu_memory.chr_window_size;
+                const pattern_lsb = pattern_window[window_offset];
+                const pattern_msb = pattern_window[window_offset | 8];
                 opacity.* = pattern_lsb | pattern_msb;
 
                 if (video == .draw) {
@@ -384,7 +389,8 @@ pub fn PPU(
                 self.evaluateSprites();
                 // On a skipped frame only sprite 0 hit needs the background, so a scanline without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
-                // mapper does not watch PPU reads, which holds for NROM, UxROM and MMC1 but not for MMC2 or MMC3.
+                // mapper does not watch the fetched addresses, which holds for NROM, UxROM and MMC1 but not for MMC2.
+                // MMC3 watches them, but the `scanline_counter` event stands in for that.
                 const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {
                     if (self.mask.enable_backgroud_rendering) self.drawBackground(video, pixels) else self.clearBackground(video, pixels);
@@ -497,11 +503,27 @@ pub fn PPU(
                 },
                 .scroll_update => {
                     if (self.renderingEnabled()) self.updateScroll();
-                    self.scanline += 1;
-                    self.next_event = .scanline_start;
-                    return .{ .end_dot = dots_per_scanline, .completes = .scanline };
+                    return self.stepToScanlineCounter();
+                },
+                .scanline_counter => {
+                    if (self.renderingEnabled()) self.bus.clockScanlineCounter();
+                    return self.finishRenderingScanline();
                 },
             }
+        }
+
+        fn stepToScanlineCounter(self: *Self) Step {
+            self.next_event = .scanline_counter;
+            return .{ .end_dot = scanline_counter_dot, .completes = .nothing };
+        }
+
+        /// Completes a visible scanline or the pre-render scanline.
+        fn finishRenderingScanline(self: *Self) Step {
+            self.next_event = .scanline_start;
+            const is_pre_render = self.scanline == 261;
+            const skips_last_dot = is_pre_render and self.odd_frame and self.renderingEnabled();
+            self.scanline = if (is_pre_render) 0 else self.scanline + 1;
+            return .{ .end_dot = dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), .completes = .scanline };
         }
 
         fn stepToSprite0Hit(self: *Self, x: u8) Step {
@@ -549,9 +571,7 @@ pub fn PPU(
                     self.status.sprite_overflow = 0;
                     self.cpu.set_nmi(0);
                     if (self.renderingEnabled()) self.v = self.t;
-                    self.scanline = 0;
-                    const skips_last_dot = self.odd_frame and self.renderingEnabled();
-                    return .{ .end_dot = dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), .completes = .scanline };
+                    return self.stepToScanlineCounter();
                 },
                 else => unreachable,
             }
@@ -620,6 +640,8 @@ fn TestSystem(comptime Frontend: type) type {
             pub fn ppu_read(self: *Bus, address: u16) u8 {
                 return self.memory.read(address);
             }
+
+            pub fn clockScanlineCounter(_: *Bus) void {}
         };
 
         const Cpu = struct {
@@ -640,7 +662,7 @@ fn TestSystem(comptime Frontend: type) type {
 
         fn init(self: *Self) void {
             self.* = .{};
-            self.bus.memory = .init(&.{}, &self.bus.chr, &self.bus.vram);
+            self.bus.memory = .init(&.{}, &self.bus.chr, &self.bus.vram, .vertical);
             self.ppu = .{ .frontend = &self.frontend, .bus = &self.bus, .cpu = &self.cpu };
             @memset(self.bus.chr[opaque_tile * 16 ..][0..8], 0xFF);
             self.ppu.palette[0] = backdrop_color;

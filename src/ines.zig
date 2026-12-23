@@ -1,4 +1,5 @@
 const std = @import("std");
+const Mirroring = @import("mapper/ppu_memory.zig").Mirroring;
 const log = std.log.scoped(.ines);
 const TvSystem = enum(u1) {
     NTSC = 0,
@@ -64,6 +65,10 @@ pub const INes = struct {
         const lo = @as(u8, self.header.flags6.mapper_number_lo);
         const hi = @as(u8, self.header.flags7.mapper_number_hi);
         return (hi << 4) | lo;
+    }
+
+    pub fn mirroring(self: *const INes) Mirroring {
+        return if (self.header.flags6.nametable_arrangement == 1) .vertical else .horizontal;
     }
 };
 

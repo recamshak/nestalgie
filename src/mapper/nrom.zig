@@ -11,7 +11,7 @@ pub const NROM = struct {
     pub fn prgWindows(self: *const NROM) PrgWindows {
         var windows: PrgWindows = undefined;
         for (&windows, 0..) |*window, index| {
-            const offset = index * prg_memory.prg_window_size & self.address_mask;
+            const offset = (prg_memory.prg_windows_start + index * prg_memory.prg_window_size) & self.address_mask;
             window.* = self.prg_rom[offset..][0..prg_memory.prg_window_size];
         }
         return windows;

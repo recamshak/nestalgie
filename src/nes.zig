@@ -3,6 +3,7 @@ const Cartridge = @import("./cartridge.zig").Cartridge;
 const PpuMemory = @import("./mapper/ppu_memory.zig").PpuMemory;
 const PrgWindows = @import("./mapper/prg_memory.zig").PrgWindows;
 const prg_window_size = @import("./mapper/prg_memory.zig").prg_window_size;
+const prg_windows_start = @import("./mapper/prg_memory.zig").prg_windows_start;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
@@ -66,9 +67,8 @@ pub fn Nes(comptime Frontend: type) type {
             return self.prgWindow(address)[address % prg_window_size];
         }
 
-        /// $6000-$7FFF has no memory on the supported mappers and reads the bank at $E000.
         inline fn prgWindow(self: *const Self, address: u16) *const [prg_window_size]u8 {
-            return self.prg_windows[(address / prg_window_size) % self.prg_windows.len];
+            return self.prg_windows[(address - prg_windows_start) / prg_window_size];
         }
 
         /// Every bus access in the CPU instruction handlers would otherwise hold a copy of the register code.
@@ -92,12 +92,25 @@ pub fn Nes(comptime Frontend: type) type {
                     self.oam_dma_pending = true;
                 },
                 0x4016 => self.controller.latch(self.frontend.fetchController1()),
-                0x6000...0xFFFF => {
+                0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
+                0x8000...0xFFFF => {
+                    // The DMC fetches the samples that are already due from the banks mapped before the write.
+                    self.apu.catchUp(self.total_cpu_cycles);
                     self.cartridge.write_u8(address, value);
                     self.prg_windows = self.cartridge.prgWindows();
+                    self.updateMapperIrq();
                 },
                 else => {},
             }
+        }
+
+        pub fn clockScanlineCounter(self: *Self) void {
+            self.cartridge.clockScanlineCounter();
+            self.updateMapperIrq();
+        }
+
+        fn updateMapperIrq(self: *Self) void {
+            self.cpu.set_irq(.mapper, @intFromBool(self.cartridge.irq()));
         }
 
         fn oamDmaSource(self: *const Self, page: u8) [*]const u8 {
@@ -131,7 +144,7 @@ pub fn Nes(comptime Frontend: type) type {
         pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: AudioOutput) void {
             self.* = .{
                 .frontend = frontend,
-                .cpu = Cpu{ .bus = self },
+                .cpu = Cpu{ .bus = self, .status = .{ .interrupt_disable = 1 } },
                 .ppu = PPU(Self, Cpu, Frontend){
                     .cpu = &self.cpu,
                     .frontend = frontend,
@@ -173,9 +186,7 @@ pub fn Nes(comptime Frontend: type) type {
                 if (step.completes != .nothing) break step;
             };
             self.cpu_lead_dots -= last_step.end_dot;
-            // The IRQ line can rise up to one scanline late, which is unobservable because the CPU ignores it.
-            // A CPU that handles IRQs has to stop at the next APU interrupt and catch up there.
-            // `repeatJumpUntil` then also has to stop at that interrupt.
+            // The CPU takes an APU IRQ up to one scanline late, which avoids a check for it between scanlines.
             self.apu.catchUp(self.total_cpu_cycles);
             return last_step.completes == .frame;
         }
@@ -320,6 +331,74 @@ test "UxROM switches PRG banks of a read-only ROM" {
     system.nes.run_one_frame(.draw);
 
     try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
+}
+
+test "PRG-RAM of MMC3 is writable, readable and a source of OAM DMA" {
+    const rom = buildRom(4, 2, &.{
+        0xA9, 0x5A, 0x8D, 0x03, 0x7F, // LDA #$5A; STA $7F03
+        0xAD, 0x03, 0x7F, 0x85, 0x00, // LDA $7F03; STA $00
+        0xA9, 0x7F, 0x8D, 0x14, 0x40, // LDA #$7F; STA $4014
+        0x4C, 0x0F, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    for (0..6) |_| _ = system.nes.stepCpu();
+
+    try std.testing.expectEqual(0x5A, system.nes.internal_ram[0]);
+    try std.testing.expectEqual(0x5A, std.mem.asBytes(&system.nes.ppu.oam)[3]);
+}
+
+/// Requests an MMC3 IRQ after 20 scanlines, then idles at `mmc3_irq_idle_address`.
+const mmc3_irq_program = enable_background ++ [_]u8{
+    0xA9, 0x40, 0x8D, 0x17, 0x40, // LDA #$40; STA $4017 (inhibits the APU frame IRQ)
+    0xA9, 0x14, 0x8D, 0x00, 0xC0, // LDA #20; STA $C000
+    0x8D, 0x01, 0xC0, // STA $C001
+    0x8D, 0x01, 0xE0, // STA $E001
+    0x58, // CLI
+    0x4C, 0x16, 0xC1, // JMP *
+    // IRQ handler at `mmc3_irq_handler_address`
+    0xE6, 0x00, // INC $00
+    0x8D, 0x00, 0xE0, // STA $E000
+    0x40, // RTI
+};
+const mmc3_irq_idle_address = 0xC116;
+const mmc3_irq_handler_address = 0xC119;
+
+test "the scanline IRQ of MMC3 interrupts the idle CPU once and returns to it" {
+    var rom = buildRom(4, 2, &mmc3_irq_program);
+    test_harness.setIrqHandler(&rom, mmc3_irq_handler_address);
+    for ([_]FrameVideo{ .draw, .skip }) |video| {
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
+
+        // The pre-render scanline clocks the counter first, so the 21st clock is in scanline 19.
+        const scanlines_before_irq = 1 + 19;
+        for (0..scanlines_before_irq) |_| _ = system.nes.runScanline(video);
+        try std.testing.expectEqual(0, system.nes.internal_ram[0]);
+        _ = system.nes.runScanline(video);
+        try std.testing.expectEqual(1, system.nes.internal_ram[0]);
+
+        system.nes.run_one_frame(video);
+        system.nes.run_one_frame(video);
+        try std.testing.expectEqual(1, system.nes.internal_ram[0]);
+        try std.testing.expectEqual(mmc3_irq_idle_address, system.nes.cpu.pc);
+    }
+}
+
+test "the CPU ignores the IRQ line while its interrupt disable flag is set" {
+    var program = mmc3_irq_program;
+    const cli_offset = 0x15;
+    program[cli_offset] = 0x78; // SEI
+    var rom = buildRom(4, 2, &program);
+    test_harness.setIrqHandler(&rom, mmc3_irq_handler_address);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame(.draw);
+
+    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.mapper);
+    try std.testing.expectEqual(0, system.nes.internal_ram[0]);
 }
 
 test "OAM DMA copies from the selected UxROM bank" {

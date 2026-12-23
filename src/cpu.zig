@@ -14,6 +14,16 @@ pub const StatusFlags = packed struct(u8) {
 
 pub const absolute_jmp_cycles = 3;
 
+/// Devices that hold the shared IRQ line. The CPU sees an IRQ while any of them does.
+const IrqSources = packed struct(u2) {
+    apu: u1 = 0,
+    mapper: u1 = 0,
+
+    inline fn anyAsserted(self: IrqSources) bool {
+        return @as(u2, @bitCast(self)) != 0;
+    }
+};
+
 pub fn Nes6502(comptime Bus: type) type {
     return struct {
         const Self = @This();
@@ -37,11 +47,11 @@ pub fn Nes6502(comptime Bus: type) type {
         s: u8 = 0xFD,
         status: StatusFlags = StatusFlags{},
 
-        irq: u1 = 0,
+        irq_sources: IrqSources = .{},
         nmi: u1 = 0,
 
         nmi_triggered: bool = false,
-        /// The CPU is in a `JMP *` loop, which only an NMI can leave.
+        /// The CPU is in a `JMP *` loop, which only an interrupt can leave.
         jumps_to_itself: bool = false,
 
         pub fn set_nmi(self: *Self, value: u1) void {
@@ -51,13 +61,17 @@ pub fn Nes6502(comptime Bus: type) type {
             self.nmi = value;
         }
 
-        /// Whether every following instruction is the same absolute `JMP` until the next NMI.
+        /// Whether every following instruction is the same absolute `JMP` until the next interrupt.
         pub inline fn isIdle(self: *const Self) bool {
-            return self.jumps_to_itself and !self.nmi_triggered;
+            return self.jumps_to_itself and !self.hasPendingInterrupt();
         }
 
-        pub fn set_irq(self: *Self, value: u1) void {
-            self.irq = value;
+        pub fn set_irq(self: *Self, comptime source: std.meta.FieldEnum(IrqSources), value: u1) void {
+            @field(self.irq_sources, @tagName(source)) = value;
+        }
+
+        inline fn hasPendingInterrupt(self: *const Self) bool {
+            return self.nmi_triggered or (self.irq_sources.anyAsserted() and self.status.interrupt_disable == 0);
         }
 
         pub const stp = Operation{ op_stp, null, 0 };
@@ -383,23 +397,25 @@ pub fn Nes6502(comptime Bus: type) type {
         }
 
         pub fn execute_next_op(self: *Self) u8 {
-            // TODO: IRQ
-            if (self.nmi_triggered) {
-                //std.log.debug("NMI triggered", .{});
-                self.nmi_triggered = false;
-                self.jumps_to_itself = false;
-                self.push_u16(self.pc);
-                self.push_u8(@bitCast(self.status));
-                self.status.b = 0;
-                self.pc = self.read_u16(0xFFFA);
-                return 5;
-            } else {
-                const op_code = self.read_next_u8();
-                //std.log.debug("execute op {X:02} @{X:04}", .{ op_code, self.pc -% 1 });
-                switch (op_code) {
-                    inline else => |code| return @call(.always_inline, op_table[code].@"0", .{ self, code }),
-                }
+            if (self.hasPendingInterrupt()) return self.enterInterrupt();
+            const op_code = self.read_next_u8();
+            //std.log.debug("execute op {X:02} @{X:04}", .{ op_code, self.pc -% 1 });
+            switch (op_code) {
+                inline else => |code| return @call(.always_inline, op_table[code].@"0", .{ self, code }),
             }
+        }
+
+        /// An NMI has priority over an IRQ.
+        noinline fn enterInterrupt(self: *Self) u8 {
+            const vector: u16, const cycle_count: u8 = if (self.nmi_triggered) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
+            self.nmi_triggered = false;
+            self.jumps_to_itself = false;
+            self.push_u16(self.pc);
+            self.push_u8(@bitCast(self.status));
+            self.status.b = 0;
+            self.status.interrupt_disable = 1;
+            self.pc = self.read_u16(vector);
+            return cycle_count;
         }
 
         fn op_nop(self: *Self, comptime op_code: u8) u8 {

@@ -19,6 +19,7 @@ pub const UXROM = struct {
 
     pub fn prgWindows(self: *const UXROM) PrgWindows {
         return .{
+            self.fixed_prg_bank[prg_memory.prg_window_size..],
             self.active_prg_bank[0..prg_memory.prg_window_size],
             self.active_prg_bank[prg_memory.prg_window_size..],
             self.fixed_prg_bank[0..prg_memory.prg_window_size],

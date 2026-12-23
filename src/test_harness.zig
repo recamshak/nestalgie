@@ -109,6 +109,11 @@ pub fn setNmiHandler(rom: []u8, address: u16) void {
     std.mem.writeInt(u16, rom[rom.len - 6 ..][0..2], address, .little);
 }
 
+/// `rom` is an image from `buildRom`.
+pub fn setIrqHandler(rom: []u8, address: u16) void {
+    std.mem.writeInt(u16, rom[rom.len - 2 ..][0..2], address, .little);
+}
+
 /// A `Nes` with a headless frontend. It initializes in place because `Nes` keeps pointers into it.
 pub const HeadlessNes = struct {
     frontend: HeadlessFrontend,
