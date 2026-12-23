@@ -15,6 +15,8 @@ idf.py -C esp-idf -DROM=../roms/smb.nes build flash monitor
 
 `idf.py -C esp-idf menuconfig` sets the LCD pins, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
+An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings.
+
 ## Test
 
 `zig build test` in this directory runs the target-independent frontend logic on the host with upstream Zig. `python3 -m unittest` runs the tests of the Python scripts.
