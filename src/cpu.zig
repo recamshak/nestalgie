@@ -17,7 +17,7 @@ pub const absolute_jmp_cycles = 3;
 pub fn Nes6502(comptime Bus: type) type {
     return struct {
         const Self = @This();
-        const OpFn = fn (self: *Self, op_code: u8) u8;
+        const OpFn = fn (self: *Self, comptime op_code: u8) u8;
         const Operation = struct {
             *const OpFn,
             ?*const fn (self: *Self) Operand,
@@ -367,14 +367,19 @@ pub fn Nes6502(comptime Bus: type) type {
             return (@as(u16, hi) << 8) | lo;
         }
 
+        inline fn dummy_read_at_pc(self: *Self) void {
+            _ = self.bus.readCode(self.pc);
+        }
+
         inline fn read_next_u8(self: *Self) u8 {
             defer self.pc +%= 1;
-            return self.read_u8(self.pc);
+            return self.bus.readCode(self.pc);
         }
 
         inline fn read_next_u16(self: *Self) u16 {
-            defer self.pc +%= 2;
-            return self.read_u16(self.pc);
+            const lo = self.read_next_u8();
+            const hi = self.read_next_u8();
+            return (@as(u16, hi) << 8) | lo;
         }
 
         pub fn execute_next_op(self: *Self) u8 {
@@ -390,40 +395,39 @@ pub fn Nes6502(comptime Bus: type) type {
                 return 5;
             } else {
                 const op_code = self.read_next_u8();
-                const op = op_table[op_code];
                 //std.log.debug("execute op {X:02} @{X:04}", .{ op_code, self.pc -% 1 });
-                return self.execute(op, op_code);
+                switch (op_code) {
+                    inline else => |code| return @call(.always_inline, op_table[code].@"0", .{ self, code }),
+                }
             }
         }
 
-        fn op_nop(self: *Self, op_code: u8) u8 {
-            if (op_table[op_code].@"1" != null) {
-                const operand = self.fetch_operand(op_table[op_code]);
-                return cycles(op_table[op_code]) + @as(u1, @bitCast(operand.page_crossed));
+        fn op_nop(self: *Self, comptime op_code: u8) u8 {
+            if (comptime op_table[op_code].@"1" != null) {
+                const operand = self.fetch_operand(op_code);
+                return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
             } else {
-                _ = self.read_u8(self.pc);
-                return cycles(op_table[op_code]);
+                self.dummy_read_at_pc();
+                return cycles(op_code);
             }
         }
 
-        fn op_not_supported(_: *Self, op_code: u8) u8 {
-            var buf: [2]u8 = undefined;
-            _ = std.fmt.bufPrint(&buf, "{X:02}", .{op_code}) catch unreachable;
-            @panic("Operation not supported: 0x" ++ buf);
+        fn op_not_supported(_: *Self, comptime op_code: u8) u8 {
+            @panic(std.fmt.comptimePrint("Operation not supported: 0x{X:02}", .{op_code}));
         }
 
-        fn op_stp(_: *Self, _: u8) u8 {
+        fn op_stp(_: *Self, comptime _: u8) u8 {
             @panic("CPU halt.");
         }
 
         fn load(comptime register: []const u8) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_table[op_code]);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    const operand = self.fetch_operand(op_code);
                     @field(self, register) = operand.value;
                     self.status.zero = @bitCast(@field(self, register) == 0);
                     self.status.negative = @bitCast(@field(self, register) & 0x80 != 0);
-                    return cycles(op_table[op_code]) + @as(u1, @bitCast(operand.page_crossed));
+                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
                 }
             }.op;
         }
@@ -433,10 +437,10 @@ pub fn Nes6502(comptime Bus: type) type {
 
         fn store(comptime register: []const u8) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_table[op_code]);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    const operand = self.fetch_operand(op_code);
                     self.write_u8(operand.address.?, @field(self, register));
-                    return cycles(op_table[op_code]);
+                    return cycles(op_code);
                 }
             }.op;
         }
@@ -446,8 +450,8 @@ pub fn Nes6502(comptime Bus: type) type {
 
         fn add_with_carry(comptime invert: bool) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_table[op_code]);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    const operand = self.fetch_operand(op_code);
                     const value = if (invert) ~operand.value else operand.value;
                     var result, const carry1 = @addWithOverflow(self.a, value);
                     result, const carry2 = @addWithOverflow(result, self.status.carry);
@@ -458,7 +462,7 @@ pub fn Nes6502(comptime Bus: type) type {
                     self.status.negative = @bitCast(result & 0x80 != 0);
                     self.a = result;
 
-                    return cycles(op_table[op_code]) + @as(u1, @bitCast(operand.page_crossed));
+                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
                 }
             }.op;
         }
@@ -467,26 +471,26 @@ pub fn Nes6502(comptime Bus: type) type {
 
         fn increment_memory(comptime amount: i3) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_table[op_code]);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    const operand = self.fetch_operand(op_code);
                     const result = if (amount >= 0) operand.value +% amount else operand.value -% (-amount);
                     self.write_u8(operand.address.?, operand.value);
                     self.write_u8(operand.address.?, result);
                     self.status.zero = @bitCast(result == 0);
                     self.status.negative = @bitCast(result & 0x80 != 0);
-                    return cycles(op_table[op_code]);
+                    return cycles(op_code);
                 }
             }.op;
         }
         fn increment_register(comptime register: []const u8, comptime amount: i3) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    _ = self.read_u8(self.pc);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    self.dummy_read_at_pc();
                     const result = if (amount >= 0) @field(self, register) +% amount else @field(self, register) -% (-amount);
                     @field(self, register) = result;
                     self.status.zero = @bitCast(result == 0);
                     self.status.negative = @bitCast(result & 0x80 != 0);
-                    return cycles(op_table[op_code]);
+                    return cycles(op_code);
                 }
             }.op;
         }
@@ -500,8 +504,8 @@ pub fn Nes6502(comptime Bus: type) type {
         const BitwiseOp = enum { And, Or, Xor };
         fn bitwise_op(comptime operation: BitwiseOp) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_table[op_code]);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    const operand = self.fetch_operand(op_code);
                     const result = switch (operation) {
                         .And => self.a & operand.value,
                         .Or => self.a | operand.value,
@@ -510,7 +514,7 @@ pub fn Nes6502(comptime Bus: type) type {
                     self.status.zero = @bitCast(result == 0);
                     self.status.negative = @bitCast(result & 0x80 != 0);
                     self.a = result;
-                    return cycles(op_table[op_code]) + @as(u1, @bitCast(operand.page_crossed));
+                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
                 }
             }.op;
         }
@@ -518,18 +522,18 @@ pub fn Nes6502(comptime Bus: type) type {
         const op_ora = bitwise_op(.Or);
         const op_eor = bitwise_op(.Xor);
 
-        fn op_bit(self: *Self, op_code: u8) u8 {
-            const operand = self.fetch_operand(op_table[op_code]).value;
+        fn op_bit(self: *Self, comptime op_code: u8) u8 {
+            const operand = self.fetch_operand(op_code).value;
             const result = self.a & operand;
             self.status.zero = @bitCast(result == 0);
             self.status.overflow = @bitCast(operand & 0x40 != 0);
             self.status.negative = @bitCast(operand & 0x80 != 0);
 
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
-        fn op_asl(self: *Self, op_code: u8) u8 {
-            const operand = self.fetch_operand(op_table[op_code]);
+        fn op_asl(self: *Self, comptime op_code: u8) u8 {
+            const operand = self.fetch_operand(op_code);
             const result, const carry = @shlWithOverflow(operand.value, 1);
             if (operand.address) |address| {
                 self.write_u8(address, operand.value);
@@ -540,19 +544,19 @@ pub fn Nes6502(comptime Bus: type) type {
             self.status.zero = @bitCast(result == 0);
             self.status.carry = carry;
             self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
         fn branch(comptime flag: []const u8, comptime condition: u1) OpFn {
             return struct {
-                fn op(self: *Self, _: u8) u8 {
+                fn op(self: *Self, comptime _: u8) u8 {
                     const offset = @as(i8, @bitCast(self.read_next_u8()));
                     if (@field(self.status, flag) != condition) return 2;
 
                     const new_pc: u16 = @bitCast(@as(i16, @bitCast(self.pc)) +% offset);
                     const page_crossed = self.pc ^ new_pc & 0xff00 != 0;
                     if (builtin.is_test) {
-                        _ = self.read_u8(self.pc);
+                        self.dummy_read_at_pc();
                         if (page_crossed) {
                             const new_pc_without_carry: u16 = (self.pc & 0xff00) | (new_pc & 0x00ff);
                             _ = self.read_u8(new_pc_without_carry);
@@ -574,13 +578,13 @@ pub fn Nes6502(comptime Bus: type) type {
 
         fn compare(comptime register: []const u8) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
+                fn op(self: *Self, comptime op_code: u8) u8 {
                     const value = @field(self, register);
-                    const operand = self.fetch_operand(op_table[op_code]);
+                    const operand = self.fetch_operand(op_code);
                     self.status.carry = @bitCast(value >= operand.value);
                     self.status.zero = @bitCast(value == operand.value);
                     self.status.negative = @bitCast((value -% operand.value) & 0x80 != 0);
-                    return cycles(op_table[op_code]) + @as(u1, @bitCast(operand.page_crossed));
+                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
                 }
             }.op;
         }
@@ -588,56 +592,56 @@ pub fn Nes6502(comptime Bus: type) type {
         const op_cpx = compare("x");
         const op_cpy = compare("y");
 
-        fn op_jmp(self: *Self, op_code: u8) u8 {
+        fn op_jmp(self: *Self, comptime op_code: u8) u8 {
             const instruction_address = self.pc -% 1;
             const address = self.read_next_u16();
             self.jumps_to_itself = address == instruction_address;
             self.pc = address;
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
-        fn op_jmp_indirect(self: *Self, op_code: u8) u8 {
+        fn op_jmp_indirect(self: *Self, comptime op_code: u8) u8 {
             const ptr = self.read_next_u16();
             if (ptr & 0x00ff == 0x00ff) {
                 self.pc = @as(u16, self.read_u8(ptr)) | (@as(u16, self.read_u8(ptr & 0xff00)) << 8);
             } else {
                 self.pc = self.read_u16(ptr);
             }
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
-        fn op_jsr(self: *Self, op_code: u8) u8 {
+        fn op_jsr(self: *Self, comptime op_code: u8) u8 {
             const address_lo = @as(u16, self.read_next_u8());
             _ = self.read_stack_u8();
             self.push_u16(self.pc);
             const address_hi = @as(u16, self.read_next_u8());
             self.pc = (address_hi << 8) | address_lo;
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_rts(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_rts(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             _ = self.read_u8(0x0100 +% @as(u16, self.s));
             self.pc = self.pull_u16() +% 1;
             _ = self.read_u8(self.pc -% 1);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_rti(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_rti(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             self.status = @bitCast((@as(u8, @bitCast(self.status)) & 0x30) | (self.pull_u8() & 0xcf));
             self.pc = self.pull_u16();
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_brk(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_brk(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             self.push_u16(self.pc +% 1);
             self.push_u8(@as(u8, @bitCast(self.status)) | 0x30);
             self.pc = self.read_u16(0xfffe);
             self.status.interrupt_disable = 1;
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
-        fn op_lsr(self: *Self, op_code: u8) u8 {
-            const operand = self.fetch_operand(op_table[op_code]);
+        fn op_lsr(self: *Self, comptime op_code: u8) u8 {
+            const operand = self.fetch_operand(op_code);
             const result = operand.value >> 1;
             if (operand.address) |address| {
                 self.write_u8(address, operand.value);
@@ -649,35 +653,35 @@ pub fn Nes6502(comptime Bus: type) type {
             self.status.carry = @bitCast(operand.value & 0x01 != 0);
             self.status.zero = @bitCast(result == 0);
             self.status.negative = 0;
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
 
-        fn op_pha(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_pha(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             self.push_u8(self.a);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_php(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_php(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             self.push_u8(@as(u8, @bitCast(self.status)) | 0x30);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_pla(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_pla(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             self.a = self.pull_u8();
             self.status.zero = @bitCast(self.a == 0);
             self.status.negative = @bitCast(self.a & 0x80 != 0);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_plp(self: *Self, op_code: u8) u8 {
-            _ = self.read_u8(self.pc);
+        fn op_plp(self: *Self, comptime op_code: u8) u8 {
+            self.dummy_read_at_pc();
             const b = self.status.b;
             self.status = @bitCast(self.pull_u8() | 0x20);
             self.status.b = b;
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_rol(self: *Self, op_code: u8) u8 {
-            const operand = self.fetch_operand(op_table[op_code]);
+        fn op_rol(self: *Self, comptime op_code: u8) u8 {
+            const operand = self.fetch_operand(op_code);
             const result = operand.value << 1 | @as(u8, self.status.carry);
             if (operand.address) |address| {
                 self.write_u8(address, operand.value);
@@ -688,10 +692,10 @@ pub fn Nes6502(comptime Bus: type) type {
             self.status.carry = @bitCast(operand.value & 0x80 != 0);
             self.status.zero = @bitCast(result == 0);
             self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
-        fn op_ror(self: *Self, op_code: u8) u8 {
-            const operand = self.fetch_operand(op_table[op_code]);
+        fn op_ror(self: *Self, comptime op_code: u8) u8 {
+            const operand = self.fetch_operand(op_code);
             const result = operand.value >> 1 | (@as(u8, self.status.carry) << 7);
             if (operand.address) |address| {
                 self.write_u8(address, operand.value);
@@ -702,14 +706,14 @@ pub fn Nes6502(comptime Bus: type) type {
             self.status.carry = @bitCast(operand.value & 0x01 != 0);
             self.status.zero = @bitCast(result == 0);
             self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_table[op_code]);
+            return cycles(op_code);
         }
         fn set_flag(comptime flag_name: []const u8, comptime value: u1) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    _ = self.read_u8(self.pc);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    self.dummy_read_at_pc();
                     @field(self.status, flag_name) = value;
-                    return cycles(op_table[op_code]);
+                    return cycles(op_code);
                 }
             }.op;
         }
@@ -723,14 +727,14 @@ pub fn Nes6502(comptime Bus: type) type {
 
         fn transfer(comptime register_from: []const u8, comptime register_to: []const u8, comptime update_status: bool) OpFn {
             return struct {
-                fn op(self: *Self, op_code: u8) u8 {
-                    _ = self.read_u8(self.pc);
+                fn op(self: *Self, comptime op_code: u8) u8 {
+                    self.dummy_read_at_pc();
                     @field(self, register_to) = @field(self, register_from);
                     if (update_status) {
                         self.status.zero = @bitCast(@field(self, register_to) == 0);
                         self.status.negative = @bitCast(@field(self, register_to) & 0x80 != 0);
                     }
-                    return cycles(op_table[op_code]);
+                    return cycles(op_code);
                 }
             }.op;
         }
@@ -765,19 +769,16 @@ pub fn Nes6502(comptime Bus: type) type {
             return self.read_u8(0x0100 +% @as(u16, self.s));
         }
 
-        inline fn fetch_operand(self: *Self, op: Operation) Operand {
-            return op.@"1".?(self);
+        inline fn fetch_operand(self: *Self, comptime op_code: u8) Operand {
+            return @call(.always_inline, op_table[op_code].@"1".?, .{self});
         }
-        inline fn cycles(op: Operation) u8 {
-            return op.@"2";
-        }
-        inline fn execute(self: *Self, op: Operation, op_code: u8) u8 {
-            return op.@"0"(self, op_code);
+        inline fn cycles(comptime op_code: u8) u8 {
+            return op_table[op_code].@"2";
         }
 
         // TODO: clean this mess
         fn @"accumulator mode"(self: *Self) Operand {
-            _ = self.read_u8(self.pc);
+            self.dummy_read_at_pc();
             return .{ .value = self.a };
         }
         fn @"#immediate mode"(self: *Self) Operand {

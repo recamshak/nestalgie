@@ -37,6 +37,7 @@ const TestBus = struct {
         self.events.appendAssumeCapacity(.{ address, val, "read" });
         return val;
     }
+    pub const readCode = read_u8;
     pub inline fn write_u8(self: *TestBus, address: u16, value: u8) void {
         self.memory[address] = value;
         self.events.appendAssumeCapacity(.{ address, value, "write" });
@@ -52,6 +53,13 @@ fn loadTestSuite(file_buffer: []u8, allocator: Allocator, dir: std.Io.Dir, op: u
     });
 }
 
+/// `Cpu.op_table` holds comptime-only functions, so a runtime opcode cannot index it.
+fn opCodesRunning(comptime Cpu: type, comptime operation: @TypeOf(Cpu.stp)) [256]bool {
+    var runs_operation: [256]bool = undefined;
+    for (Cpu.op_table, &runs_operation) |candidate, *runs| runs.* = candidate.@"0" == operation.@"0";
+    return runs_operation;
+}
+
 test "nes6502 test suite" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -64,6 +72,8 @@ test "nes6502 test suite" {
     const file_buffer = try allocator.alloc(u8, 20 * 1024 * 1024);
 
     const Cpu = Nes6502(TestBus);
+    const is_not_supported = comptime opCodesRunning(Cpu, Cpu.not_supported);
+    const is_stp = comptime opCodesRunning(Cpu, Cpu.stp);
     const expectCpuState = struct {
         fn call(expected: CpuState, cpu: Cpu) !void {
             try std.testing.expectEqual(cpu.status, @as(StatusFlags, @bitCast(expected.p)));
@@ -91,10 +101,10 @@ test "nes6502 test suite" {
     defer dir.close(std.testing.io);
     for (0..256) |op_code| {
         var check_cycles = true;
-        if (std.meta.eql(Cpu.op_table[op_code], Cpu.not_supported)) {
+        if (is_not_supported[op_code]) {
             std.debug.print("FIXME: Skipping unsupported operation 0x{X:02}\n", .{op_code});
             continue;
-        } else if (std.meta.eql(Cpu.op_table[op_code], Cpu.stp)) {
+        } else if (is_stp[op_code]) {
             std.debug.print("Skipping STP operation 0x{X:02}\n", .{op_code});
             continue;
         } else if (op_code == 0x1e or op_code == 0x3e or op_code == 0x5e or op_code == 0x7e or op_code == 0xde or op_code == 0xfe) {

@@ -40,8 +40,19 @@ pub fn Nes(comptime Frontend: type) type {
             return switch (address) {
                 0x0000...0x1FFF => self.internal_ram[address & 0x07FF],
                 0x2000...0x5FFF => self.readRegister(address),
-                0x6000...0xFFFF => self.prgWindow(address)[address % prg_window_size],
+                0x6000...0xFFFF => self.readPrg(address),
             };
+        }
+
+        /// `read_u8` for the instruction stream, which is nearly always in PRG-ROM. The other paths are out of line
+        /// to keep the instruction handlers small in the 32 KB instruction cache of the ESP32-S3.
+        pub inline fn readCode(self: *Self, address: u16) u8 {
+            if (address >= 0x6000) return self.readPrg(address);
+            return self.readCodeOutsidePrgRom(address);
+        }
+
+        noinline fn readCodeOutsidePrgRom(self: *Self, address: u16) u8 {
+            return self.read_u8(address);
         }
 
         pub inline fn write_u8(self: *Self, address: u16, value: u8) void {
@@ -49,6 +60,10 @@ pub fn Nes(comptime Frontend: type) type {
                 0x0000...0x1FFF => self.internal_ram[address & 0x07FF] = value,
                 else => self.writeRegisterOrMapper(address, value),
             }
+        }
+
+        inline fn readPrg(self: *const Self, address: u16) u8 {
+            return self.prgWindow(address)[address % prg_window_size];
         }
 
         /// $6000-$7FFF has no memory on the supported mappers and reads the bank at $E000.
@@ -347,6 +362,35 @@ test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
     system.nes.run_one_frame(.draw);
 
     try std.testing.expectEqual(@as(u8, 0x5A), system.cartridge_memory.chr_ram[0]);
+}
+
+test "the CPU executes code in RAM" {
+    const rom = buildRom(0, 1, &.{
+        0xA9, 0xE8, 0x85, 0x10, // LDA #$E8; STA $10 (INX)
+        0xA9, 0x60, 0x85, 0x11, // LDA #$60; STA $11 (RTS)
+        0x20, 0x10, 0x00, // JSR $0010
+        0x4C, 0x0B, 0xC1, // JMP *
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame(.draw);
+
+    try std.testing.expectEqual(@as(u8, 1), system.nes.cpu.x);
+    try std.testing.expect(system.nes.cpu.isIdle());
+}
+
+test "the dummy read of an indexed access that crosses a page reaches the PPU register" {
+    const rom = buildRom(0, 1, &.{
+        0xA2, 0x10, // LDX #$10
+        0xBD, 0xF7, 0x20, // LDA $20F7,X reads $2007, then its mirror $2107
+    });
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    for (0..2) |_| _ = system.nes.stepCpu();
+
+    try std.testing.expectEqual(@as(u16, 2), @as(u16, @bitCast(system.nes.ppu.v)));
 }
 
 test "a ROM without PRG-ROM is rejected" {
