@@ -6,6 +6,7 @@ const idf = @import("idf.zig");
 const Audio = @import("Audio.zig");
 const Lcd = @import("Lcd.zig");
 const Profiler = @import("Profiler.zig");
+const SkipPolicy = @import("SkipPolicy.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -15,6 +16,7 @@ const fps_log_interval_us = std.time.us_per_s;
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
 audio: Audio,
+skip_policy: SkipPolicy = .{},
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
@@ -33,7 +35,7 @@ pub fn endScanline(self: *Self, y: u8) void {
 
 /// `Audio.play` copies the samples into DMA memory, so the core refills the same buffer.
 pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
-    self.audio.play(filled);
+    self.audio.play(filled[0..Audio.buffer_samples]);
     return filled;
 }
 
@@ -45,9 +47,10 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     const now_us = idf.c.esp_timer_get_time();
     const elapsed_us = now_us - self.last_log_us;
     if (elapsed_us >= fps_log_interval_us) {
-        std.log.info("{d:.1} FPS emulated, {d:.1} FPS drawn, {d} audio underruns", .{
+        std.log.info("{d:.1} FPS emulated, {d:.1} FPS drawn, {d} frames skipped, {d} audio underruns", .{
             framesPerSecond(self.frames_since_log, elapsed_us),
             framesPerSecond(self.drawn_frames_since_log, elapsed_us),
+            self.frames_since_log - self.drawn_frames_since_log,
             self.audio.takeUnderruns(),
         });
         self.frames_since_log = 0;
@@ -59,9 +62,8 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     return .keep_running;
 }
 
-/// Skips the frame while the last band of the previous one is still in flight.
-pub fn drawNextFrame(_: *Self) bool {
-    return !Lcd.isBusy();
+pub fn drawNextFrame(self: *Self) bool {
+    return self.skip_policy.drawNextFrame(self.audio.queue());
 }
 
 pub fn presentFrame(self: *Self) void {

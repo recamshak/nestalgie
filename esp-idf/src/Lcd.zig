@@ -82,11 +82,7 @@ fn clearSideColumns(self: Lcd, scratch: *Bands.Buffer) idf.Error!void {
             try self.draw(x_start, y_start, x_start + picture_x, y_end, black.ptr);
         }
     }
-    while (isBusy()) std.atomic.spinLoopHint();
-}
-
-pub fn isBusy() bool {
-    return transfersInFlight() != 0;
+    while (transfersInFlight() != 0) std.atomic.spinLoopHint();
 }
 
 pub fn beginScanline(self: *Lcd, y: u8) *band_buffers.Scanline {

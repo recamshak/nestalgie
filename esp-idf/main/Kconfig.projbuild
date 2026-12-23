@@ -81,8 +81,9 @@ menu "Nestalgie audio"
         range 3 16
         default 6
         help
-            The emulator blocks while all but one DMA buffer are queued, so
-            count × samples per buffer bounds the audio latency.
+            The emulator blocks while all DMA buffers are queued, including the one
+            being sent, so count × samples per buffer bounds the audio latency.
+            Frames are skipped while less than half of the buffers are queued.
 
 endmenu
 

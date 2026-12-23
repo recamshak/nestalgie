@@ -11,9 +11,9 @@
 //! - `fetchController1(*Frontend) Controller.Status` returns the controller 1 buttons.
 //! - `pollInput(*Frontend) LoopControl` runs before each frame of `Nes.run`.
 //! - `drawNextFrame(*Frontend) bool` runs before each frame of `Nes.run`, after `pollInput`.
-//!   Returning false skips drawing the frame, for example while an LCD transfer is still busy or when
-//!   emulation falls behind the audio clock. A skipped frame gets no `beginScanline`, `endScanline` or
-//!   `presentFrame`, but its audio and everything the game can observe are the same as a drawn frame.
+//!   Returning false skips drawing the frame, for example when emulation falls behind the audio clock.
+//!   A skipped frame gets no `beginScanline`, `endScanline` or `presentFrame`, but its audio and
+//!   everything the game can observe are the same as a drawn frame.
 //! - `presentFrame(*Frontend) void` runs after each drawn frame of `Nes.run`.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
