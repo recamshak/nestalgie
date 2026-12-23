@@ -35,7 +35,7 @@ esp-idf/profiler.py --input esp-idf/build-profile/profile.log
 
 ## Benchmark
 
-`benchmark.py` builds the firmware with `CONFIG_NESTALGIE_BENCHMARK` in `build-benchmark/`, flashes it, captures the result after about two and a half minutes and prints the average and worst cycles per frame and the number of frames over the budget of 4.0 M cycles. That budget is 60 FPS at 240 MHz.
+`benchmark.py` builds the firmware with `CONFIG_NESTALGIE_BENCHMARK` in `build-benchmark/`, flashes it, and prints the average and worst cycles per frame and the number of frames over the 60 FPS budget. A run takes a few minutes.
 
 ```sh
 esp-idf/benchmark.py --rom ../roms/smb.nes

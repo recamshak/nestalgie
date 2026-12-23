@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Builds and flashes the firmware with the sampling profiler, captures its samples and prints where time goes.
-
-The firmware builds in its own build directory with `sdkconfig.profile` layered over `sdkconfig.defaults`, so the
-regular `build/` and `sdkconfig` stay untouched.
-"""
+"""Builds and flashes the firmware with the sampling profiler, captures its samples and prints where time goes."""
 
 import argparse
 import glob

@@ -4,16 +4,24 @@ PREFIX = "bench "
 
 
 def read_report(lines):
-    """Consumes `lines` up to the end of the first whole report and returns its rows, or None without a whole report."""
+    """Returns the rows of the first report that follows the end of another one, or None without such a report.
+
+    The USB console drops output while no host reads it, so the first report can mix stale and new lines.
+    """
     rows = None
+    first_report_ended = False
     for line in lines:
         line = line.strip()
-        if line == "bench begin":
-            rows = []
-        elif rows is None:
+        if not line.startswith(PREFIX):
             continue
-        elif line == "bench end":
-            return rows
-        elif line.startswith(PREFIX):
-            rows.append(line.removeprefix(PREFIX))
+        row = line.removeprefix(PREFIX)
+        if row == "begin":
+            rows = []
+        elif row == "end":
+            if first_report_ended and rows is not None:
+                return rows
+            first_report_ended = True
+            rows = None
+        elif rows is not None:
+            rows.append(row)
     return None

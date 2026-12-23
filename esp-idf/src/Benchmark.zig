@@ -8,7 +8,8 @@ const c = idf.c;
 
 pub const enabled = @hasDecl(c, "CONFIG_NESTALGIE_BENCHMARK");
 
-const frame_budget_cycles = 4_000_000;
+const target_fps = 60;
+const frame_budget_cycles = c.CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1_000_000 / target_fps;
 const report_interval_ticks = c.CONFIG_FREERTOS_HZ;
 
 const Scenario = struct {
