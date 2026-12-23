@@ -3,6 +3,7 @@ const NROM = @import("mapper/nrom.zig").NROM;
 const MMC1 = @import("mapper/mmc1.zig").MMC1;
 const UXROM = @import("mapper/uxrom.zig").UXROM;
 const ppu_memory = @import("mapper/ppu_memory.zig");
+const PrgWindows = @import("mapper/prg_memory.zig").PrgWindows;
 const INes = @import("ines.zig");
 
 pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
@@ -18,9 +19,10 @@ pub const Cartridge = union(enum) {
         vram: [ppu_memory.vram_size]u8 = @splat(0),
     };
 
-    pub fn read_u8(self: *Cartridge, address: u16) u8 {
+    /// A mapper write can change the mapping.
+    pub fn prgWindows(self: *const Cartridge) PrgWindows {
         return switch (self.*) {
-            inline else => |*m| m.read_u8(address),
+            inline else => |*m| m.prgWindows(),
         };
     }
 
@@ -47,12 +49,6 @@ pub const Cartridge = union(enum) {
         switch (self.*) {
             inline else => |*m| m.ppu_write(address, value),
         }
-    }
-
-    pub fn getPointer(self: *Cartridge, address: u16) [*]const u8 {
-        return switch (self.*) {
-            inline else => |*m| m.getPointer(address),
-        };
     }
 
     /// `rom` is an iNES image. It must outlive the `Cartridge`.

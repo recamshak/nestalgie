@@ -1,6 +1,8 @@
 const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const PpuMemory = @import("./mapper/ppu_memory.zig").PpuMemory;
+const PrgWindows = @import("./mapper/prg_memory.zig").PrgWindows;
+const prg_window_size = @import("./mapper/prg_memory.zig").prg_window_size;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
@@ -26,6 +28,8 @@ pub fn Nes(comptime Frontend: type) type {
         controller: Controller,
         cartridge: Cartridge,
 
+        /// Copy of `cartridge.prgWindows()`, which lets reads bypass the mapper switch.
+        prg_windows: PrgWindows,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
         total_cpu_cycles: u64 = 0,
@@ -33,44 +37,61 @@ pub fn Nes(comptime Frontend: type) type {
         cpu_lead_dots: u32 = 0,
 
         pub inline fn read_u8(self: *Self, address: u16) u8 {
-            return switch (address & 0xE000) {
-                0x0000 => self.internal_ram[address & 0x07FF],
-                0x2000 => self.ppu.read_u8(address),
-                0x4000 => switch (address) {
-                    0x4015 => self.apu.readStatus(self.total_cpu_cycles),
-                    0x4016 => self.controller.readController1(),
-                    0x4017 => self.controller.readController2(),
-                    else => 0, // TODO: add missing mappings
-                },
-                else => self.cartridge.read_u8(address),
-            };
-        }
-
-        pub inline fn getPointer(self: *Self, address: u16) [*]const u8 {
-            return switch (address & 0xE000) {
-                0x0000 => return self.internal_ram[address & 0x07FF ..].ptr,
-                0x2000, 0x4000 => @panic("Cannot get pointer"),
-                else => self.cartridge.getPointer(address),
+            return switch (address) {
+                0x0000...0x1FFF => self.internal_ram[address & 0x07FF],
+                0x2000...0x5FFF => self.readRegister(address),
+                0x6000...0xFFFF => self.prgWindow(address)[address % prg_window_size],
             };
         }
 
         pub inline fn write_u8(self: *Self, address: u16, value: u8) void {
-            switch (address & 0xE000) {
-                0x0000 => self.internal_ram[address & 0x07FF] = value,
-                0x2000 => self.ppu.write_u8(address, value),
-                0x4000 => switch (address) {
-                    0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
-                    0x4014 => {
-                        const base_address = @as(u16, value) << 8;
-                        const p = self.getPointer(base_address);
-                        self.ppu.dmaCopy(p);
-                        self.oam_dma_pending = true;
-                    },
-                    0x4016 => self.controller.latch(self.frontend.fetchController1()),
-                    else => {},
-                },
-                else => self.cartridge.write_u8(address, value),
+            switch (address) {
+                0x0000...0x1FFF => self.internal_ram[address & 0x07FF] = value,
+                else => self.writeRegisterOrMapper(address, value),
             }
+        }
+
+        /// $6000-$7FFF has no memory on the supported mappers and reads the bank at $E000.
+        inline fn prgWindow(self: *const Self, address: u16) *const [prg_window_size]u8 {
+            return self.prg_windows[(address / prg_window_size) % self.prg_windows.len];
+        }
+
+        /// Every bus access in the CPU instruction handlers would otherwise hold a copy of the register code.
+        noinline fn readRegister(self: *Self, address: u16) u8 {
+            return switch (address) {
+                0x2000...0x3FFF => self.ppu.read_u8(address),
+                0x4015 => self.apu.readStatus(self.total_cpu_cycles),
+                0x4016 => self.controller.readController1(),
+                0x4017 => self.controller.readController2(),
+                else => 0, // TODO: add missing mappings
+            };
+        }
+
+        /// Out of line for the same reason as `readRegister`.
+        noinline fn writeRegisterOrMapper(self: *Self, address: u16, value: u8) void {
+            switch (address) {
+                0x2000...0x3FFF => self.ppu.write_u8(address, value),
+                0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
+                0x4014 => {
+                    self.ppu.dmaCopy(self.oamDmaSource(value));
+                    self.oam_dma_pending = true;
+                },
+                0x4016 => self.controller.latch(self.frontend.fetchController1()),
+                0x6000...0xFFFF => {
+                    self.cartridge.write_u8(address, value);
+                    self.prg_windows = self.cartridge.prgWindows();
+                },
+                else => {},
+            }
+        }
+
+        fn oamDmaSource(self: *const Self, page: u8) [*]const u8 {
+            const address = @as(u16, page) << 8;
+            return switch (address) {
+                0x0000...0x1FFF => self.internal_ram[address & 0x07FF ..].ptr,
+                0x2000...0x5FFF => @panic("OAM DMA from registers is not supported"),
+                0x6000...0xFFFF => self.prgWindow(address)[address % prg_window_size ..].ptr,
+            };
         }
 
         pub inline fn ppuMemory(self: *const Self) *const PpuMemory {
@@ -104,6 +125,7 @@ pub fn Nes(comptime Frontend: type) type {
                 .apu = Apu.init(&self.cpu, self, frontend, audio),
                 .controller = .{},
                 .cartridge = cartridge,
+                .prg_windows = cartridge.prgWindows(),
             };
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));
@@ -264,17 +286,53 @@ test "skipping every other frame produces the same audio samples and CPU-visible
 }
 
 test "UxROM switches PRG banks of a read-only ROM" {
-    const rom = buildRom(2, 4, &.{
+    var rom = buildRom(2, 4, &.{
         0xA9, 0x02, 0x8D, 0x00, 0x80, // LDA #2; STA $8000
         0xAD, 0x00, 0x80, 0x85, 0x00, // LDA $8000; STA $00
+        0xAD, 0x00, 0xA0, 0x85, 0x01, // LDA $A000; STA $01
+        0xAD, 0x00, 0xC0, 0x85, 0x02, // LDA $C000; STA $02
+        0x4C, 0x14, 0xC1, // JMP *
+    });
+    const bank_2 = test_harness.prgBank(&rom, 2);
+    bank_2[0x2000] = 0x5A;
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame(.draw);
+
+    try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
+}
+
+test "OAM DMA copies from the selected UxROM bank" {
+    var rom = buildRom(2, 4, &.{
+        0xA9, 0x02, 0x8D, 0x00, 0x80, // LDA #2; STA $8000
+        0xA9, 0xA1, 0x8D, 0x14, 0x40, // LDA #$A1; STA $4014
         0x4C, 0x0A, 0xC1, // JMP *
+    });
+    const sprites = test_harness.prgBank(&rom, 2)[0x2100..0x2200];
+    for (sprites, 0..) |*byte, index| byte.* = @intCast(index);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    for (0..4) |_| _ = system.nes.stepCpu();
+
+    try std.testing.expectEqualSlices(u8, sprites, std.mem.asBytes(&system.nes.ppu.oam));
+}
+
+test "16 KB NROM mirrors its bank, and $6000-$7FFF reads the last 8 KB" {
+    const rom = buildRom(0, 1, &.{
+        0xAD, 0x00, 0x81, 0x85, 0x00, // LDA $8100; STA $00
+        0xAD, 0xFD, 0xBF, 0x85, 0x01, // LDA $BFFD; STA $01
+        0xAD, 0xFD, 0x7F, 0x85, 0x02, // LDA $7FFD; STA $02
+        0x4C, 0x0F, 0xC1, // JMP *
     });
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
     system.nes.run_one_frame(.draw);
 
-    try std.testing.expectEqual(@as(u8, 2), system.nes.internal_ram[0]);
+    const reset_vector_high = test_harness.program_address >> 8;
+    try std.testing.expectEqualSlices(u8, &.{ 0xAD, reset_vector_high, reset_vector_high }, system.nes.internal_ram[0..3]);
 }
 
 test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {

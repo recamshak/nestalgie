@@ -100,6 +100,11 @@ pub fn buildRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []
 }
 
 /// `rom` is an image from `buildRom`.
+pub fn prgBank(rom: []u8, index: usize) *[prg_bank_size]u8 {
+    return rom[16 + index * prg_bank_size ..][0..prg_bank_size];
+}
+
+/// `rom` is an image from `buildRom`.
 pub fn setNmiHandler(rom: []u8, address: u16) void {
     std.mem.writeInt(u16, rom[rom.len - 6 ..][0..2], address, .little);
 }

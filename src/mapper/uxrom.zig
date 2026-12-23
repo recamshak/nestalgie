@@ -1,6 +1,8 @@
 const std = @import("std");
 const INes = @import("../ines.zig").INes;
 const PpuMemory = @import("ppu_memory.zig").PpuMemory;
+const prg_memory = @import("prg_memory.zig");
+const PrgWindows = prg_memory.PrgWindows;
 
 const prg_bank_size = 16 * 1024;
 
@@ -15,11 +17,13 @@ pub const UXROM = struct {
         return self.prg_rom[index * prg_bank_size ..][0..prg_bank_size];
     }
 
-    pub inline fn read_u8(self: *UXROM, address: u16) u8 {
-        return if (address & 0x4000 == 0)
-            self.active_prg_bank[address & 0x3FFF]
-        else
-            self.fixed_prg_bank[address & 0x3FFF];
+    pub fn prgWindows(self: *const UXROM) PrgWindows {
+        return .{
+            self.active_prg_bank[0..prg_memory.prg_window_size],
+            self.active_prg_bank[prg_memory.prg_window_size..],
+            self.fixed_prg_bank[0..prg_memory.prg_window_size],
+            self.fixed_prg_bank[prg_memory.prg_window_size..],
+        };
     }
 
     pub inline fn write_u8(self: *UXROM, _: u16, value: u8) void {
@@ -36,14 +40,6 @@ pub const UXROM = struct {
 
     pub inline fn ppu_write(self: *UXROM, address: u16, value: u8) void {
         self.ppu_memory.write(address, value);
-    }
-
-    pub fn getPointer(self: *UXROM, address: u16) [*]const u8 {
-        return switch (address & 0xC000) {
-            0x8000 => self.active_prg_bank[address & 0x3FFF ..].ptr,
-            0xC000 => self.fixed_prg_bank[address & 0x3FFF ..].ptr,
-            else => unreachable,
-        };
     }
 
     pub fn from_ines(ines: *const INes, ppu_memory: PpuMemory) UXROM {
