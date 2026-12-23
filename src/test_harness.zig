@@ -99,6 +99,11 @@ pub fn buildRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []
     return rom;
 }
 
+/// `rom` is an image from `buildRom`.
+pub fn setNmiHandler(rom: []u8, address: u16) void {
+    std.mem.writeInt(u16, rom[rom.len - 6 ..][0..2], address, .little);
+}
+
 /// A `Nes` with a headless frontend. It initializes in place because `Nes` keeps pointers into it.
 pub const HeadlessNes = struct {
     frontend: HeadlessFrontend,

@@ -12,6 +12,8 @@ pub const StatusFlags = packed struct(u8) {
     negative: u1 = 0,
 };
 
+pub const absolute_jmp_cycles = 3;
+
 pub fn Nes6502(comptime Bus: type) type {
     return struct {
         const Self = @This();
@@ -39,12 +41,19 @@ pub fn Nes6502(comptime Bus: type) type {
         nmi: u1 = 0,
 
         nmi_triggered: bool = false,
+        /// The CPU is in a `JMP *` loop, which only an NMI can leave.
+        jumps_to_itself: bool = false,
 
         pub fn set_nmi(self: *Self, value: u1) void {
             if (self.nmi == 0 and value == 1) {
                 self.nmi_triggered = true;
             }
             self.nmi = value;
+        }
+
+        /// Whether every following instruction is the same absolute `JMP` until the next NMI.
+        pub inline fn isIdle(self: *const Self) bool {
+            return self.jumps_to_itself and !self.nmi_triggered;
         }
 
         pub fn set_irq(self: *Self, value: u1) void {
@@ -140,7 +149,7 @@ pub fn Nes6502(comptime Bus: type) type {
             Operation{ op_eor, @"#immediate mode", 2 },
             Operation{ op_lsr, @"accumulator mode", 2 },
             not_supported,
-            Operation{ op_jmp, null, 3 },
+            Operation{ op_jmp, null, absolute_jmp_cycles },
             Operation{ op_eor, @"absolute mode", 4 },
             Operation{ op_lsr, @"absolute mode", 6 },
             not_supported,
@@ -373,6 +382,7 @@ pub fn Nes6502(comptime Bus: type) type {
             if (self.nmi_triggered) {
                 //std.log.debug("NMI triggered", .{});
                 self.nmi_triggered = false;
+                self.jumps_to_itself = false;
                 self.push_u16(self.pc);
                 self.push_u8(@bitCast(self.status));
                 self.status.b = 0;
@@ -579,7 +589,9 @@ pub fn Nes6502(comptime Bus: type) type {
         const op_cpy = compare("y");
 
         fn op_jmp(self: *Self, op_code: u8) u8 {
+            const instruction_address = self.pc -% 1;
             const address = self.read_next_u16();
+            self.jumps_to_itself = address == instruction_address;
             self.pc = address;
             return cycles(op_table[op_code]);
         }

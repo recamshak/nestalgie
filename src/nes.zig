@@ -132,14 +132,27 @@ pub fn Nes(comptime Frontend: type) type {
         pub fn runScanline(self: *Self, video: FrameVideo) bool {
             const ppu_dots, const end_of_frame = self.ppu.progress(video);
             while (self.cpu_lead_dots < ppu_dots) {
+                if (self.cpu.isIdle()) {
+                    self.repeatJumpUntil(ppu_dots);
+                    break;
+                }
                 const cpu_cycles = self.stepCpu();
                 self.cpu_lead_dots += cpu_cycles * dots_per_cpu_cycle;
             }
             self.cpu_lead_dots -= ppu_dots;
             // The IRQ line can rise up to one scanline late, which is unobservable because the CPU ignores it.
             // A CPU that handles IRQs has to stop at the next APU interrupt and catch up there.
+            // `repeatJumpUntil` then also has to stop at that interrupt.
             self.apu.catchUp(self.total_cpu_cycles);
             return end_of_frame;
+        }
+
+        /// Adds the time of the whole jumps that an idle CPU executes to reach `ppu_dots`.
+        fn repeatJumpUntil(self: *Self, ppu_dots: u32) void {
+            const dots_per_jump = CPU.absolute_jmp_cycles * dots_per_cpu_cycle;
+            const jumps = std.math.divCeil(u32, ppu_dots - self.cpu_lead_dots, dots_per_jump) catch unreachable;
+            self.cpu_lead_dots += jumps * dots_per_jump;
+            self.total_cpu_cycles += jumps * CPU.absolute_jmp_cycles;
         }
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
@@ -330,6 +343,50 @@ test "with rendering disabled every frame lasts 341 x 262 PPU dots" {
         0x4C, 0x00, 0xC1, // JMP *
     }, frame_count);
     try std.testing.expectApproxEqAbs(frame_count * ntsc_cpu_cycles_per_frame_without_rendering, cycles, 1);
+}
+
+/// Executes every jump of an idle loop, as a reference for `Nes.runScanline`.
+fn runScanlineByInstruction(nes: *Nes(test_harness.HeadlessFrontend)) void {
+    const ppu_dots, _ = nes.ppu.progress(.draw);
+    while (nes.cpu_lead_dots < ppu_dots) nes.cpu_lead_dots += nes.stepCpu() * dots_per_cpu_cycle;
+    nes.cpu_lead_dots -= ppu_dots;
+    nes.apu.catchUp(nes.total_cpu_cycles);
+}
+
+test "fast-forwarding JMP * gives the same state on every scanline as executing each jump" {
+    const program = enable_background ++ [_]u8{
+        0xA9, 0x80, 0x8D, 0x00, 0x20, // LDA #$80; STA $2000
+        0x4C, 0x0A, 0xC1, // JMP *
+        // NMI handler at $C10D. Its duration changes on every frame.
+        0xE6, 0x00, // INC $00
+        0xA6, 0x00, // LDX $00
+        0xE8, // $C111: INX
+        0xD0, 0xFD, // BNE $C111
+        0xC8, // INY
+        0x40, // RTI
+    };
+    var rom = buildRom(0, 1, &program);
+    test_harness.setNmiHandler(&rom, 0xC10D);
+    var fast_forwarded: HeadlessNes = undefined;
+    try fast_forwarded.init(&rom);
+    var reference: HeadlessNes = undefined;
+    try reference.init(&rom);
+
+    const frame_count = 300;
+    const scanlines_per_frame = 262;
+    for (0..frame_count * scanlines_per_frame) |_| {
+        _ = fast_forwarded.nes.runScanline(.draw);
+        runScanlineByInstruction(&reference.nes);
+
+        try std.testing.expectEqual(reference.nes.total_cpu_cycles, fast_forwarded.nes.total_cpu_cycles);
+        try std.testing.expectEqual(reference.nes.cpu_lead_dots, fast_forwarded.nes.cpu_lead_dots);
+        inline for (.{ "pc", "a", "x", "y", "s", "status" }) |register| {
+            try std.testing.expectEqual(@field(reference.nes.cpu, register), @field(fast_forwarded.nes.cpu, register));
+        }
+    }
+    try std.testing.expectEqualSlices(u8, &reference.nes.internal_ram, &fast_forwarded.nes.internal_ram);
+    const nmi_count = fast_forwarded.nes.cpu.y;
+    try std.testing.expectEqual(@as(u8, frame_count % 256), nmi_count);
 }
 
 /// Runs the two instructions of `program` and returns the cycles they took, OAM DMA included.
