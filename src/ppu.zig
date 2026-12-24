@@ -416,13 +416,18 @@ pub fn PPU(
             return self.mask.enable_backgroud_rendering or self.mask.enable_sprite_rendering;
         }
 
+        /// Must run after every change to the VBlank flag or to the NMI enable flag.
+        fn updateNmiLine(self: *Self) void {
+            self.cpu.set_nmi(self.status.vblank & @intFromBool(self.ctrl.vblank_nmi_enabled));
+        }
+
         pub inline fn read_u8(self: *Self, address: u16) u8 {
             switch (address & 0x0007) {
                 2 => {
                     self.latch = @as(u8, @bitCast(self.status)) & 0xE0;
                     self.w = 0;
                     self.status.vblank = 0;
-                    self.cpu.set_nmi(0);
+                    self.updateNmiLine();
                     return self.latch;
                 },
                 4 => {
@@ -455,7 +460,7 @@ pub fn PPU(
                 0 => {
                     self.ctrl = @bitCast(value);
                     self.t.nametable = self.ctrl.base_nametable_address;
-                    if (!self.ctrl.vblank_nmi_enabled) self.cpu.set_nmi(0);
+                    self.updateNmiLine();
                 },
 
                 1 => self.mask = @bitCast(value),
@@ -558,7 +563,7 @@ pub fn PPU(
                 240 => {
                     // this should happen on scanline 241, but it's probably fine here
                     self.status.vblank = 1;
-                    self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
+                    self.updateNmiLine();
 
                     self.scanline += 1;
                     self.odd_frame = !self.odd_frame;
@@ -573,7 +578,7 @@ pub fn PPU(
                     self.status.vblank = 0;
                     self.status.sprite_0_hit = 0;
                     self.status.sprite_overflow = 0;
-                    self.cpu.set_nmi(0);
+                    self.updateNmiLine();
                     if (self.renderingEnabled()) self.v = self.t;
                     return self.stepToScanlineCounter();
                 },
@@ -645,7 +650,11 @@ fn TestSystem(comptime Frontend: type) type {
         };
 
         const Cpu = struct {
-            pub fn set_nmi(_: *Cpu, _: u1) void {}
+            nmi: u1 = 0,
+
+            pub fn set_nmi(self: *Cpu, value: u1) void {
+                self.nmi = value;
+            }
         };
 
         const transparent_tile = 0;
@@ -785,6 +794,36 @@ test "$2007 palette reads advance the VRAM address by 1 or 32" {
         _ = system.ppu.read_u8(0x2007);
         system.writeVramAddress(0x2000);
         try std.testing.expectEqual(case.buffered, system.ppu.read_u8(0x2007));
+    }
+}
+
+test "enabling NMI through $2000 during VBlank raises the NMI line" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    _ = system.startScanline(240);
+    try std.testing.expectEqual(0, system.cpu.nmi);
+
+    system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
+
+    try std.testing.expectEqual(1, system.cpu.nmi);
+}
+
+test "reading $2002, disabling NMI and reaching the pre-render scanline each lower the NMI line" {
+    const Cause = enum { status_read, nmi_disabled, pre_render };
+    for (std.enums.values(Cause)) |cause| {
+        var system: FramebufferSystem = undefined;
+        system.init();
+        system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
+        _ = system.startScanline(240);
+        try std.testing.expectEqual(1, system.cpu.nmi);
+
+        switch (cause) {
+            .status_read => _ = system.ppu.read_u8(0x2002),
+            .nmi_disabled => system.ppu.write_u8(0x2000, 0),
+            .pre_render => _ = system.startScanline(261),
+        }
+
+        try std.testing.expectEqual(0, system.cpu.nmi);
     }
 }
 

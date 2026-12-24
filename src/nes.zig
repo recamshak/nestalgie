@@ -568,6 +568,32 @@ test "fast-forwarding JMP * gives the same state on every scanline as executing 
     try std.testing.expectEqual(@as(u8, frame_count % 256), nmi_count);
 }
 
+test "enabling NMI twice during VBlank runs the NMI handler once" {
+    var rom = buildRom(0, 1, &.{
+        // About 28300 cycles, which end in the VBlank of the first frame.
+        0xA0, 0x16, // LDY #22
+        0xCA, // $C102: DEX
+        0xD0, 0xFD, // BNE $C102
+        0x88, // DEY
+        0xD0, 0xFA, // BNE $C102
+        0xA9, 0x80, // LDA #$80
+        0x8D, 0x00, 0x20, // STA $2000
+        0x8D, 0x00, 0x20, // STA $2000
+        0x4C, 0x10, 0xC1, // JMP *
+        // NMI handler at $C113.
+        0xE6, 0x00, // INC $00
+        0x40, // RTI
+    });
+    test_harness.setNmiHandler(&rom, 0xC113);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    system.nes.run_one_frame(.draw);
+
+    try std.testing.expect(system.nes.cpu.isIdle());
+    try std.testing.expectEqual(1, system.nes.internal_ram[0]);
+}
+
 /// Runs the two instructions of `program` and returns the cycles they took, OAM DMA included.
 fn cyclesOfTwoInstructions(program: []const u8) !u32 {
     const rom = buildRom(0, 1, program);
