@@ -660,6 +660,55 @@ test "reading $4015 reports active length counters and the DMC, and clears only 
     try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
 }
 
+const PulseRegisters = struct { control: u16, timer_high: u16, status_bit: u8 };
+
+const pulse_registers = [_]PulseRegisters{
+    .{ .control = 0x4000, .timer_high = 0x4003, .status_bit = 0x01 },
+    .{ .control = 0x4004, .timer_high = 0x4007, .status_bit = 0x02 },
+};
+
+test "disabling a pulse channel through $4015 clears its length counter and ignores loads until it is enabled again" {
+    for (pulse_registers) |pulse| {
+        var system: HeadlessNes = undefined;
+        try initIdleSystem(&system);
+        const apu = &system.nes.apu;
+        apu.writeRegister(0, pulse.timer_high, 0x08); // length index 1, ignored at power-up
+        try std.testing.expectEqual(0, apu.readStatus(0));
+
+        apu.writeRegister(0, 0x4015, pulse.status_bit);
+        apu.writeRegister(0, pulse.timer_high, 0x08);
+        try std.testing.expectEqual(pulse.status_bit, apu.readStatus(0));
+
+        apu.writeRegister(0, 0x4015, 0x00);
+        try std.testing.expectEqual(0, apu.readStatus(0));
+        apu.writeRegister(0, pulse.timer_high, 0x08);
+        try std.testing.expectEqual(0, apu.readStatus(0));
+        apu.writeRegister(0, 0x4015, pulse.status_bit);
+        try std.testing.expectEqual(0, apu.readStatus(0));
+    }
+}
+
+test "a $4015 write leaves the halt flag of a pulse channel unchanged" {
+    for (pulse_registers) |pulse| {
+        var system: HeadlessNes = undefined;
+        try initIdleSystem(&system);
+        const apu = &system.nes.apu;
+        apu.writeRegister(0, pulse.control, 0x20); // halt
+        apu.writeRegister(0, 0x4015, 0x00);
+        apu.writeRegister(0, 0x4015, pulse.status_bit);
+        apu.writeRegister(0, pulse.timer_high, 0x18); // length index 3 loads 2
+        for (0..3) |_| apu.writeRegister(0, 0x4017, 0x80); // clocks a half frame
+        try std.testing.expectEqual(pulse.status_bit, apu.readStatus(0));
+
+        apu.writeRegister(0, pulse.control, 0x00);
+        apu.writeRegister(0, 0x4015, 0x00);
+        apu.writeRegister(0, 0x4015, pulse.status_bit);
+        apu.writeRegister(0, pulse.timer_high, 0x18);
+        for (0..2) |_| apu.writeRegister(0, 0x4017, 0x80);
+        try std.testing.expectEqual(0, apu.readStatus(0));
+    }
+}
+
 test "a CPU read of $4015 reaches the APU" {
     const rom = buildRom(0, 1, &.{
         0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015

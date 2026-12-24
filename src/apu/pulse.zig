@@ -56,8 +56,7 @@ timer: Timer = .{},
 period: u16 = 0,
 envelope: Envelope = .{},
 sweep: Sweep = .{},
-/// Always enabled, which is the first error described at `setEnabled`.
-length_counter: LengthCounter = .{ .enabled = true },
+length_counter: LengthCounter = .{},
 duty: Duty = .one_eighth,
 sequencer_step: u3 = 0,
 
@@ -91,12 +90,8 @@ pub fn writeTimerHigh(self: *Self, value: TimerHigh) void {
     self.envelope.restart();
 }
 
-/// TODO: Two known errors differ from the other channels. A disabled pulse channel still accepts length loads,
-/// and enabling or disabling it overwrites the halt flag of `$4000` and `$4004`.
 pub fn setEnabled(self: *Self, enabled: bool) void {
     self.length_counter.setEnabled(enabled);
-    self.length_counter.enabled = true;
-    self.length_counter.halted = !enabled;
 }
 
 /// Runs `cycles` CPU cycles and returns the sum of the output level over them.
@@ -144,6 +139,7 @@ const started_tone_period = 8;
 
 fn startedTone(duty: Duty) Self {
     var pulse: Self = .{};
+    pulse.setEnabled(true);
     pulse.writeControl(.{ .envelope = .{ .volume_or_period = 15, .constant_volume = true }, .duty = duty });
     pulse.writeTimerLow(started_tone_period);
     pulse.writeTimerHigh(.{ .period_high = 0, .length_index = 1 });
@@ -238,6 +234,7 @@ const decaying_control: Control = .{ .envelope = .{ .volume_or_period = 0 }, .du
 
 test "repeated control writes with the same value leave the decay level unchanged" {
     var pulse: Self = .{};
+    pulse.setEnabled(true);
     pulse.writeControl(decaying_control);
     pulse.writeTimerHigh(.{ .period_high = 0, .length_index = 1 });
     for (0..4) |_| pulse.envelope.clock();
@@ -252,6 +249,7 @@ test "repeated control writes with the same value leave the decay level unchange
 
 test "a timer high write reloads the envelope on its next clock" {
     var pulse: Self = .{};
+    pulse.setEnabled(true);
     pulse.writeControl(decaying_control);
     pulse.writeTimerHigh(.{ .period_high = 0, .length_index = 1 });
     for (0..4) |_| pulse.envelope.clock();
