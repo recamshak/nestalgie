@@ -1,0 +1,6 @@
+# The CPU interpreter alone fills the 32 KB instruction cache, so from flash it competes with the PPU, the APU and the
+# drivers for cache lines. The code of the Zig library takes about 60 KB of internal RAM.
+[mapping:nestalgie]
+archive: libnestalgie-esp.a
+entries:
+    * (noflash_text)

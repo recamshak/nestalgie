@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS "zig_cimport.c"
     PRIV_REQUIRES esp_driver_i2s esp_driver_spi esp_lcd esp_timer
+    LDFRAGMENTS "linker.lf"
 )
 
 if(NOT CONFIG_IDF_TARGET_ARCH_XTENSA)
