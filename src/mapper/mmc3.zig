@@ -73,6 +73,14 @@ pub const MMC3 = struct {
     pub fn from_ines(ines: *const INes, prg_ram: *PrgRam) MMC3 {
         return .{ .prg_rom = ines.prg_rom, .prg_ram = prg_ram };
     }
+
+    pub fn clockScanlineCounter(self: *MMC3) void {
+        self.scanline_counter.clock();
+    }
+
+    pub fn irq(self: *const MMC3) bool {
+        return self.scanline_counter.irq;
+    }
 };
 
 const ScanlineCounter = struct {
@@ -87,7 +95,7 @@ const ScanlineCounter = struct {
         self.irq = false;
     }
 
-    pub fn clock(self: *ScanlineCounter) void {
+    fn clock(self: *ScanlineCounter) void {
         if (self.value == 0 or self.reload_requested) {
             self.value = self.reload_value;
             self.reload_requested = false;
@@ -99,12 +107,11 @@ const ScanlineCounter = struct {
 };
 
 const kilobyte = 1024;
-const test_prg_bank_count = 8;
 const test_chr_bank_count = 32;
 
-/// Every 8 KB PRG bank and every 1 KB CHR bank starts with its own index.
+/// Every 1 KB CHR bank starts with its own index.
 const TestMmc3 = struct {
-    prg_rom: [test_prg_bank_count * 8 * kilobyte]u8 = @splat(0),
+    prg_rom: [32 * kilobyte]u8 = @splat(0),
     chr_rom: [test_chr_bank_count * kilobyte]u8 = @splat(0),
     chr_ram: [8 * kilobyte]u8 = @splat(0),
     vram: [2 * kilobyte]u8 = @splat(0),
@@ -114,7 +121,6 @@ const TestMmc3 = struct {
 
     fn init(self: *TestMmc3) void {
         self.* = .{};
-        for (0..test_prg_bank_count) |bank| self.prg_rom[bank * 8 * kilobyte] = @intCast(bank);
         for (0..test_chr_bank_count) |bank| self.chr_rom[bank * kilobyte] = @intCast(bank);
         self.mmc3 = .{ .prg_rom = &self.prg_rom, .prg_ram = &self.prg_ram };
         self.ppu_memory = .init(&self.chr_rom, &self.chr_ram, &self.vram, .vertical);
@@ -131,24 +137,10 @@ const TestMmc3 = struct {
         }
     }
 
-    fn expectPrgRomBanks(self: *TestMmc3, expected: [4]u8) !void {
-        for (expected, self.mmc3.prgWindows()[1..]) |bank, window| try std.testing.expectEqual(bank, window[0]);
-    }
-
     fn expectChrBanks(self: *TestMmc3, expected: [8]u8) !void {
         for (expected, self.ppu_memory.chr_windows) |bank, window| try std.testing.expectEqual(bank, window[0]);
     }
 };
-
-test "bit 6 of the bank select swaps the switchable PRG bank at $8000 with the fixed one at $C000" {
-    var system: TestMmc3 = undefined;
-    system.init();
-
-    system.selectBanks(0x00, .{ 0, 0, 0, 0, 0, 0, 3, 4 });
-    try system.expectPrgRomBanks(.{ 3, 4, 6, 7 });
-    system.write(0x8000, 0x40);
-    try system.expectPrgRomBanks(.{ 6, 4, 3, 7 });
-}
 
 test "bit 7 of the bank select swaps the 2 KB and 1 KB CHR banks" {
     var system: TestMmc3 = undefined;
@@ -181,7 +173,7 @@ test "$A000 selects the nametable mirroring" {
 
 fn clocksUntilIrq(mmc3: *MMC3) usize {
     var clocks: usize = 0;
-    while (!mmc3.scanline_counter.irq) : (clocks += 1) mmc3.scanline_counter.clock();
+    while (!mmc3.irq()) : (clocks += 1) mmc3.clockScanlineCounter();
     return clocks;
 }
 
@@ -194,7 +186,7 @@ test "the scanline counter raises its IRQ one clock after counting down the relo
     try std.testing.expectEqual(21, clocksUntilIrq(&system.mmc3));
 
     system.write(0xE000, 0);
-    try std.testing.expect(!system.mmc3.scanline_counter.irq);
-    for (0..100) |_| system.mmc3.scanline_counter.clock();
-    try std.testing.expect(!system.mmc3.scanline_counter.irq);
+    try std.testing.expect(!system.mmc3.irq());
+    for (0..100) |_| system.mmc3.clockScanlineCounter();
+    try std.testing.expect(!system.mmc3.irq());
 }

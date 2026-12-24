@@ -30,6 +30,7 @@ pub fn Nes(comptime Frontend: type) type {
         cartridge: Cartridge,
 
         /// Copy of `cartridge.prgWindows()`, which lets reads bypass the mapper switch.
+        /// Keeping the windows in the `Cartridge` instead made drawn frames about 0.6% slower on the ESP32-S3.
         prg_windows: PrgWindows,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
@@ -401,6 +402,26 @@ test "OAM DMA copies from the selected UxROM bank" {
     for (0..4) |_| _ = system.nes.stepCpu();
 
     try std.testing.expectEqualSlices(u8, sprites, std.mem.asBytes(&system.nes.ppu.oam));
+}
+
+test "the DMC fetches samples that are already due from the bank mapped before a mapper write" {
+    var rom = buildRom(4, 2, &.{});
+    // MMC3 maps the 8 KB bank 2 at $C000 until the write to $8000 swaps it with bank 0.
+    @memset(test_harness.prgBank(&rom, 1)[0..0x2000], 0xFF);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    const nes = &system.nes;
+    nes.write_u8(0x4010, 0x0F); // 54 cycles per bit
+    nes.write_u8(0x4011, 0);
+    nes.write_u8(0x4012, 0x00); // $C000
+    nes.write_u8(0x4013, 0x01); // 17 bytes
+    nes.write_u8(0x4015, 0x10);
+
+    // The first output cycle is silent. Then every set bit of four bytes raises the level by 2.
+    nes.total_cpu_cycles += 5 * 8 * 54;
+    nes.write_u8(0x8000, 0x40);
+
+    try std.testing.expectEqual(4 * 8 * 2, nes.apu.dmc.output);
 }
 
 test "16 KB NROM mirrors its bank, and $6000-$7FFF reads the last 8 KB" {

@@ -15,6 +15,7 @@ pub const smb_input_script = @import("./smb_input_script.zig");
 test {
     _ = @import("./palette.zig");
     _ = @import("./ppu.zig");
+    _ = @import("./cartridge.zig");
     _ = @import("./nes.zig");
     _ = @import("./apu.zig");
     _ = @import("./mapper/mmc3.zig");
