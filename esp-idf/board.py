@@ -18,13 +18,14 @@ def add_arguments(parser):
 
 
 def build_and_flash(port, build_dir, sdkconfig_overlay):
-    """Layers `sdkconfig_overlay` over `sdkconfig.defaults`. The regular `build/` and `sdkconfig` stay untouched."""
+    """Layers `sdkconfig_overlay` over `sdkconfig.defaults`. The regular `build/` and `sdkconfig` stay untouched.
+    `--all` writes every binary, because the board may run a firmware from another build directory."""
     command = [
         "idf.py", "-C", PROJECT_DIR, "-B", build_dir,
         f"-DSDKCONFIG={os.path.join(build_dir, 'sdkconfig')}",
         f"-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;{sdkconfig_overlay}",
     ]
-    if subprocess.run([*command, "-p", port, "build", "flash"], stdout=sys.stderr).returncode != 0:
+    if subprocess.run([*command, "-p", port, "build", "flash", "--all"], stdout=sys.stderr).returncode != 0:
         sys.exit("idf.py build flash failed")
 
 

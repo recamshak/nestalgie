@@ -77,7 +77,8 @@ pub fn readFirstFile(_: SdCard) ![]u8 {
 fn readFile(name: [*:0]const u8, size: usize) ![]u8 {
     if (size == 0) return error.EmptyFile;
     std.log.info("reading {s} from the SD card, {d} bytes", .{ name, size });
-    var file: c.FIL = undefined;
+    // `f_open` allocates the sector buffer only when `buf` is null.
+    var file: c.FIL = .{};
     // The first volume is the default drive, so a bare name is a path in its root directory.
     try checkFat(c.f_open(&file, name, c.FA_READ));
     defer _ = c.f_close(&file);
@@ -107,6 +108,7 @@ fn hostFor(device: c.sdspi_dev_handle_t) c.sdmmc_host_t {
         .io_int_wait = c.sdspi_host_io_int_wait,
         .get_real_freq = c.sdspi_host_get_real_freq,
         .input_delay_phase = c.SDMMC_DELAY_PHASE_0,
+        .unaligned_multi_block_rw_max_chunk_size = 16,
         .check_buffer_alignment = c.sdspi_host_check_buffer_alignment,
     };
 }

@@ -21,19 +21,21 @@ set(cimport_flags_file "${CMAKE_BINARY_DIR}/zig_cimport_flags.rsp")
 set(zig_prefix "${CMAKE_BINARY_DIR}/zig-out")
 set(zig_library "${zig_prefix}/lib/libnestalgie-esp.a")
 
-# The bundle only needs the include directories and definitions of the C build. Toolchain search
-# paths come from the cross compiler itself.
+# The bundle needs the include directories and definitions of the C build. The IDF toolchain flags select the
+# headers of the configured C library.
 file(GENERATE
     OUTPUT "${cimport_flags_file}"
     CONTENT "-I$<JOIN:$<TARGET_PROPERTY:${COMPONENT_LIB},INCLUDE_DIRECTORIES>, -I> $<$<BOOL:$<TARGET_PROPERTY:${COMPONENT_LIB},COMPILE_DEFINITIONS>>:-D$<JOIN:$<TARGET_PROPERTY:${COMPONENT_LIB},COMPILE_DEFINITIONS>, -D>>\n"
     TARGET ${COMPONENT_LIB}
 )
 
-# -dD keeps the #define directives so that translate-c exposes IDF constants.
+# -dD keeps the #define directives so that translate-c exposes IDF constants. In C23, the default of GCC 15, the
+# compiler headers use `nullptr`, which translate-c cannot parse.
 add_custom_command(
     OUTPUT "${cimport_bundle}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${cimport_include_dir}"
-    COMMAND ${CMAKE_C_COMPILER} "@${cimport_flags_file}" -DZIG_CIMPORT_BUNDLE -E -dD -o "${cimport_bundle}" "${COMPONENT_DIR}/zig_cimport.c"
+    COMMAND ${CMAKE_C_COMPILER} "@${CMAKE_BINARY_DIR}/toolchain/cflags" "@${cimport_flags_file}" -std=gnu17
+        -DZIG_CIMPORT_BUNDLE -E -dD -o "${cimport_bundle}" "${COMPONENT_DIR}/zig_cimport.c"
     DEPENDS "${COMPONENT_DIR}/zig_cimport.c" "${cimport_flags_file}" "${SDKCONFIG_HEADER}"
     COMMENT "Preprocessing the Zig cImport bundle"
     VERBATIM

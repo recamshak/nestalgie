@@ -1,6 +1,6 @@
 # Nestalgie on ESP32-S3
 
-ESP-IDF drives the build. `main/CMakeLists.txt` preprocesses the IDF headers listed in `main/zig_cimport.c` into a cImport bundle, runs the Espressif-fork Zig to build the frontend in `src/` as a static library, and hands that library to the IDF link. This directory is a Zig package of its own. It depends on the root `nestalgie` package through a path dependency, and the root build has no knowledge of IDF or Xtensa.
+ESP-IDF v6.1.1 drives the build. `main/CMakeLists.txt` preprocesses the IDF headers listed in `main/zig_cimport.c` into a cImport bundle, runs the Espressif-fork Zig to build the frontend in `src/` as a static library, and hands that library to the IDF link. This directory is a Zig package of its own. It depends on the root `nestalgie` package through a path dependency, and the root build has no knowledge of IDF or Xtensa.
 
 ## Build
 
