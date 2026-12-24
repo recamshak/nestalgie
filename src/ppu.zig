@@ -300,17 +300,19 @@ pub fn PPU(
             self.sprites_count = 0;
             if (self.scanline == 0) return;
 
-            const evaluated_scanline = self.scanline - 1;
-            const sprite_height: u16 = if (self.ctrl.sprite_size == ._8x8) 8 else 16;
-            for (self.oam, 0..) |sprite, oam_index| {
-                if (evaluated_scanline < sprite.y or evaluated_scanline - sprite.y >= sprite_height) continue;
+            const evaluated_scanline: u32 = self.scanline - 1;
+            const sprite_height: u32 = if (self.ctrl.sprite_size == ._8x8) 8 else 16;
+            // Iterating by value would copy OAM to the stack on every scanline.
+            for (&self.oam, 0..) |*sprite, oam_index| {
+                // A sprite below the scanline wraps around to a row past its height.
+                const row = evaluated_scanline -% sprite.y;
+                if (row >= sprite_height) continue;
                 if (self.sprites_count == self.sprites.len) {
                     // The hardware sprite overflow bug is not reproduced (https://www.nesdev.org/wiki/PPU_sprite_evaluation#Sprite_overflow_bug).
                     self.status.sprite_overflow = 1;
                     return;
                 }
-                const row: u4 = @intCast(evaluated_scanline - sprite.y);
-                self.sprites[self.sprites_count] = self.fetchSpriteRow(sprite, row, oam_index == 0);
+                self.sprites[self.sprites_count] = self.fetchSpriteRow(sprite.*, @intCast(row), oam_index == 0);
                 self.sprites_count += 1;
             }
         }
