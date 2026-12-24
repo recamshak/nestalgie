@@ -122,22 +122,8 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        pub inline fn ppuMemory(self: *const Self) *const PpuMemory {
-            return self.cartridge.ppuMemory();
-        }
-
-        pub inline fn ppu_read(self: *Self, address: u16) u8 {
-            return switch (address & 0xFF00) {
-                0x3F00 => self.ppu.paletteRead(address),
-                else => self.cartridge.ppu_read(address),
-            };
-        }
-
-        pub inline fn ppu_write_u8(self: *Self, address: u16, value: u8) void {
-            switch (address & 0xFF00) {
-                0x3F00 => self.ppu.paletteWrite(address, value),
-                else => self.cartridge.ppu_write(address, value),
-            }
+        pub inline fn ppuMemory(self: *Self) *PpuMemory {
+            return &self.cartridge.ppu_memory;
         }
 
         /// Initializes in place because components keep pointers into `self`.

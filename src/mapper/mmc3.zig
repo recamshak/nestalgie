@@ -19,7 +19,6 @@ pub const MMC3 = struct {
     prg_rom: []const u8,
     /// The write protection of $A001 is not emulated.
     prg_ram: *PrgRam,
-    ppu_memory: PpuMemory,
     bank_select: BankSelect = .{},
     /// R0 to R5 select CHR banks, R6 and R7 select PRG banks.
     bank_registers: [8]u8 = .{ 0, 2, 4, 5, 6, 7, 0, 1 },
@@ -41,17 +40,17 @@ pub const MMC3 = struct {
         return self.prg_rom[index % bank_count * prg_memory.prg_window_size ..][0..prg_memory.prg_window_size];
     }
 
-    pub fn write_u8(self: *MMC3, address: u16, value: u8) void {
+    pub fn write_u8(self: *MMC3, address: u16, value: u8, ppu_memory: *PpuMemory) void {
         switch (address & 0xE001) {
             0x8000 => {
                 self.bank_select = @bitCast(value);
-                self.mapChrWindows();
+                self.mapChrWindows(ppu_memory);
             },
             0x8001 => {
                 self.bank_registers[self.bank_select.register] = value;
-                self.mapChrWindows();
+                self.mapChrWindows(ppu_memory);
             },
-            0xA000 => self.ppu_memory.setMirroring(if (value & 1 == 0) .vertical else .horizontal),
+            0xA000 => ppu_memory.setMirroring(if (value & 1 == 0) .vertical else .horizontal),
             0xC000 => self.scanline_counter.reload_value = value,
             0xC001 => self.scanline_counter.reload_requested = true,
             0xE000 => self.scanline_counter.disableIrq(),
@@ -64,27 +63,15 @@ pub const MMC3 = struct {
         self.prg_ram[address % self.prg_ram.len] = value;
     }
 
-    fn mapChrWindows(self: *MMC3) void {
+    fn mapChrWindows(self: *const MMC3, ppu_memory: *PpuMemory) void {
         const r = &self.bank_registers;
         const banks = [8]u8{ r[0] & 0xFE, r[0] | 1, r[1] & 0xFE, r[1] | 1, r[2], r[3], r[4], r[5] };
         const swapped_index_bit: usize = if (self.bank_select.swap_pattern_tables) 4 else 0;
-        for (banks, 0..) |bank, index| self.ppu_memory.mapChrWindow(index ^ swapped_index_bit, bank);
+        for (banks, 0..) |bank, index| ppu_memory.mapChrWindow(index ^ swapped_index_bit, bank);
     }
 
-    pub inline fn ppuMemory(self: *const MMC3) *const PpuMemory {
-        return &self.ppu_memory;
-    }
-
-    pub inline fn ppu_read(self: *MMC3, address: u16) u8 {
-        return self.ppu_memory.read(address);
-    }
-
-    pub inline fn ppu_write(self: *MMC3, address: u16, value: u8) void {
-        self.ppu_memory.write(address, value);
-    }
-
-    pub fn from_ines(ines: *const INes, ppu_memory: PpuMemory, prg_ram: *PrgRam) MMC3 {
-        return .{ .prg_rom = ines.prg_rom, .prg_ram = prg_ram, .ppu_memory = ppu_memory };
+    pub fn from_ines(ines: *const INes, prg_ram: *PrgRam) MMC3 {
+        return .{ .prg_rom = ines.prg_rom, .prg_ram = prg_ram };
     }
 };
 
@@ -123,22 +110,24 @@ const TestMmc3 = struct {
     vram: [2 * kilobyte]u8 = @splat(0),
     prg_ram: PrgRam = @splat(0),
     mmc3: MMC3 = undefined,
+    ppu_memory: PpuMemory = undefined,
 
     fn init(self: *TestMmc3) void {
         self.* = .{};
         for (0..test_prg_bank_count) |bank| self.prg_rom[bank * 8 * kilobyte] = @intCast(bank);
         for (0..test_chr_bank_count) |bank| self.chr_rom[bank * kilobyte] = @intCast(bank);
-        self.mmc3 = .{
-            .prg_rom = &self.prg_rom,
-            .prg_ram = &self.prg_ram,
-            .ppu_memory = .init(&self.chr_rom, &self.chr_ram, &self.vram, .vertical),
-        };
+        self.mmc3 = .{ .prg_rom = &self.prg_rom, .prg_ram = &self.prg_ram };
+        self.ppu_memory = .init(&self.chr_rom, &self.chr_ram, &self.vram, .vertical);
+    }
+
+    fn write(self: *TestMmc3, address: u16, value: u8) void {
+        self.mmc3.write_u8(address, value, &self.ppu_memory);
     }
 
     fn selectBanks(self: *TestMmc3, mode: u8, banks: [8]u8) void {
         for (banks, 0..) |bank, register| {
-            self.mmc3.write_u8(0x8000, mode | @as(u8, @intCast(register)));
-            self.mmc3.write_u8(0x8001, bank);
+            self.write(0x8000, mode | @as(u8, @intCast(register)));
+            self.write(0x8001, bank);
         }
     }
 
@@ -147,7 +136,7 @@ const TestMmc3 = struct {
     }
 
     fn expectChrBanks(self: *TestMmc3, expected: [8]u8) !void {
-        for (expected, 0..) |bank, index| try std.testing.expectEqual(bank, self.mmc3.ppu_read(@intCast(index * kilobyte)));
+        for (expected, self.ppu_memory.chr_windows) |bank, window| try std.testing.expectEqual(bank, window[0]);
     }
 };
 
@@ -157,7 +146,7 @@ test "bit 6 of the bank select swaps the switchable PRG bank at $8000 with the f
 
     system.selectBanks(0x00, .{ 0, 0, 0, 0, 0, 0, 3, 4 });
     try system.expectPrgRomBanks(.{ 3, 4, 6, 7 });
-    system.mmc3.write_u8(0x8000, 0x40);
+    system.write(0x8000, 0x40);
     try system.expectPrgRomBanks(.{ 6, 4, 3, 7 });
 }
 
@@ -168,7 +157,7 @@ test "bit 7 of the bank select swaps the 2 KB and 1 KB CHR banks" {
     // The low bit of a 2 KB bank number is ignored, and bank 33 wraps around to bank 1.
     system.selectBanks(0x00, .{ 9, 12, 20, 21, 22, 33, 0, 0 });
     try system.expectChrBanks(.{ 8, 9, 12, 13, 20, 21, 22, 1 });
-    system.mmc3.write_u8(0x8000, 0x80);
+    system.write(0x8000, 0x80);
     try system.expectChrBanks(.{ 20, 21, 22, 1, 8, 9, 12, 13 });
 }
 
@@ -183,9 +172,9 @@ test "$A000 selects the nametable mirroring" {
     };
 
     for (cases) |case| {
-        system.mmc3.write_u8(0xA000, case.value);
-        for (case.nametables, 0..) |expected, index| {
-            try std.testing.expectEqual(expected, system.mmc3.ppu_read(@intCast(0x2000 + index * kilobyte)));
+        system.write(0xA000, case.value);
+        for (case.nametables, system.ppu_memory.nametables) |expected, nametable| {
+            try std.testing.expectEqual(expected, nametable[0]);
         }
     }
 }
@@ -199,12 +188,12 @@ fn clocksUntilIrq(mmc3: *MMC3) usize {
 test "the scanline counter raises its IRQ one clock after counting down the reload value" {
     var system: TestMmc3 = undefined;
     system.init();
-    system.mmc3.write_u8(0xC000, 20);
-    system.mmc3.write_u8(0xC001, 0);
-    system.mmc3.write_u8(0xE001, 0);
+    system.write(0xC000, 20);
+    system.write(0xC001, 0);
+    system.write(0xE001, 0);
     try std.testing.expectEqual(21, clocksUntilIrq(&system.mmc3));
 
-    system.mmc3.write_u8(0xE000, 0);
+    system.write(0xE000, 0);
     try std.testing.expect(!system.mmc3.scanline_counter.irq);
     for (0..100) |_| system.mmc3.scanline_counter.clock();
     try std.testing.expect(!system.mmc3.scanline_counter.irq);

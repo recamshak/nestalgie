@@ -77,9 +77,6 @@ const VRAMADDR = packed struct(u16) {
     fine_y_scroll: u3 = 0,
     _pad: u1 = 0,
 
-    inline fn asWord(self: VRAMADDR) u16 {
-        return @bitCast(self);
-    }
     inline fn setHighByte(self: *VRAMADDR, value: u8) void {
         self.* = @bitCast((@as(u16, @bitCast(self.*)) & 0x00FF) | (@as(u16, value) << 8));
     }
@@ -169,12 +166,21 @@ pub fn PPU(
             return @truncate(address & 0x000F); // $3F1{0,4,8,C} are mirrors of $3F0{0,4,8,C}
         }
 
-        pub inline fn paletteRead(self: *Self, address: u16) u8 {
-            return self.palette[mapPaletteAddress(address)];
+        inline fn isPaletteAddress(address: u16) bool {
+            return address & 0xFF00 == 0x3F00;
         }
 
-        pub inline fn paletteWrite(self: *Self, address: u16, value: u8) void {
-            self.palette[mapPaletteAddress(address)] = @truncate(value);
+        inline fn readVram(self: *Self, address: u16) u8 {
+            if (isPaletteAddress(address)) return self.palette[mapPaletteAddress(address)];
+            return self.bus.ppuMemory().read(address);
+        }
+
+        inline fn writeVram(self: *Self, address: u16, value: u8) void {
+            if (isPaletteAddress(address)) {
+                self.palette[mapPaletteAddress(address)] = @truncate(value);
+            } else {
+                self.bus.ppuMemory().write(address, value);
+            }
         }
 
         fn vramAddress(self: *Self) u16 {
@@ -323,8 +329,9 @@ pub fn PPU(
                 ._8x16 => .{ sprite.tile.bank, @as(u8, sprite.tile.tile_number) << 1 | (pattern_row >> 3) },
             };
             const address = @as(u16, pattern_table) << 12 | @as(u16, tile_index) << 4 | (pattern_row & 7);
-            const pattern_lsb = self.bus.ppu_read(address);
-            const pattern_msb = self.bus.ppu_read(address + 8);
+            const memory = self.bus.ppuMemory();
+            const pattern_lsb = memory.read(address);
+            const pattern_msb = memory.read(address + 8);
             const flip = sprite.attribue.flip_horizontally;
 
             return .{
@@ -389,7 +396,7 @@ pub fn PPU(
                 self.evaluateSprites();
                 // On a skipped frame only sprite 0 hit needs the background, so a scanline without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
-                // mapper does not watch the fetched addresses, which holds for NROM, UxROM and MMC1 but not for MMC2.
+                // mapper does not watch the fetched addresses, which holds for NROM and UxROM but not for MMC2.
                 // MMC3 watches them, but the `scanline_counter` event stands in for that.
                 const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {
@@ -430,7 +437,7 @@ pub fn PPU(
                 },
                 7 => {
                     defer {
-                        self.ppudata_read_latch = self.bus.ppu_read(self.vramAddress());
+                        self.ppudata_read_latch = self.readVram(self.vramAddress());
                         self.incVramAddress();
                     }
                     return self.ppudata_read_latch;
@@ -484,7 +491,7 @@ pub fn PPU(
                     self.w = ~self.w;
                 },
                 7 => {
-                    self.bus.ppu_write_u8(self.v.asWord(), value);
+                    self.writeVram(self.vramAddress(), value);
                     self.incVramAddress();
                 },
                 else => unreachable,
@@ -633,12 +640,8 @@ fn TestSystem(comptime Frontend: type) type {
             vram: [ppu_memory.vram_size]u8 = @splat(0),
             memory: PpuMemory = undefined,
 
-            pub fn ppuMemory(self: *Bus) *const PpuMemory {
+            pub fn ppuMemory(self: *Bus) *PpuMemory {
                 return &self.memory;
-            }
-
-            pub fn ppu_read(self: *Bus, address: u16) u8 {
-                return self.memory.read(address);
             }
 
             pub fn clockScanlineCounter(_: *Bus) void {}
@@ -705,6 +708,11 @@ fn TestSystem(comptime Frontend: type) type {
             self.ppu.write_u8(0x2005, 0);
         }
 
+        fn writeVramAddress(self: *Self, address: u16) void {
+            self.ppu.write_u8(0x2006, @intCast(address >> 8));
+            self.ppu.write_u8(0x2006, @truncate(address));
+        }
+
         /// Returns the first scanline on which sprite 0 hit is set, or null.
         fn runFrame(self: *Self, video: FrameVideo) ?u16 {
             self.ppu.dmaCopy(&self.oam);
@@ -719,6 +727,27 @@ fn TestSystem(comptime Frontend: type) type {
 }
 
 const FramebufferSystem = TestSystem(FramebufferFrontend);
+
+test "$2007 accesses pattern tables, nametables and the mirrored palette through the read buffer" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    const cases = [_]struct { written: u16, read: u16, value: u8 }{
+        .{ .written = 0x1234, .read = 0x1234, .value = 0x5A },
+        .{ .written = 0x2005, .read = 0x2805, .value = 0x6B },
+        .{ .written = 0x3F10, .read = 0x3F00, .value = 0x2C },
+        .{ .written = 0x3FF1, .read = 0x3F11, .value = 0x1D },
+    };
+
+    for (cases) |case| {
+        system.writeVramAddress(case.written);
+        system.ppu.write_u8(0x2007, case.value);
+    }
+    for (cases) |case| {
+        system.writeVramAddress(case.read);
+        _ = system.ppu.read_u8(0x2007);
+        try std.testing.expectEqual(case.value, system.ppu.read_u8(0x2007));
+    }
+}
 
 test "sprite 0 hit is set on the first scanline where sprite 0 overlaps an opaque background pixel" {
     var system: FramebufferSystem = undefined;
