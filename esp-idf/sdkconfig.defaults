@@ -12,6 +12,8 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# The test of the whole PSRAM delays every boot by 0.4 s.
+CONFIG_SPIRAM_MEMTEST=n
 # The largest sector size FatFs supports sizes its buffers. SD card sectors have 512 bytes.
 CONFIG_WL_SECTOR_SIZE_512=y
 # FatFs and the SD card driver leave less than 600 bytes of the default 3584.
