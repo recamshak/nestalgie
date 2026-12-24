@@ -467,19 +467,6 @@ test "the dummy read of an indexed access that crosses a page reaches the PPU re
     try std.testing.expectEqual(@as(u16, 2), @as(u16, @bitCast(system.nes.ppu.v)));
 }
 
-test "a ROM without PRG-ROM is rejected" {
-    var rom = buildRom(0, 1, &.{0x4C});
-    rom[4] = 0;
-    var memory: Cartridge.Memory = .{};
-    try std.testing.expectError(error.MissingPrgRom, Cartridge.load(&rom, &memory));
-}
-
-test "a ROM shorter than its header declares is rejected" {
-    const rom = buildRom(0, 1, &.{0x4C});
-    var memory: Cartridge.Memory = .{};
-    try std.testing.expectError(error.TruncatedRom, Cartridge.load(rom[0 .. rom.len - 1], &memory));
-}
-
 const ntsc_cpu_cycles_per_frame = 29780.5;
 const ntsc_cpu_cycles_per_frame_without_rendering = 341.0 * 262.0 / @as(f64, dots_per_cpu_cycle);
 

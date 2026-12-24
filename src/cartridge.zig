@@ -77,21 +77,18 @@ pub const Cartridge = struct {
     /// `rom` is an iNES image. It must outlive the `Cartridge`.
     pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
         const ines = try INes.parse(rom);
-        const mapper: Mapper = switch (ines.mapper_id()) {
+        const mapper: Mapper = switch (ines.mapper_number) {
             0 => .{ .nrom = .{ .prg_rom = ines.prg_rom } },
             2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
-            else => {
-                std.log.err("Unsupported mapper with ID: {d}", .{ines.mapper_id()});
-                return CartridgeError.UnsupportedMapper;
-            },
+            else => return CartridgeError.UnsupportedMapper,
         };
         return .{
             .mapper = mapper,
             .prg_windows = switch (mapper) {
                 inline else => |*m| m.prgWindows(),
             },
-            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, ines.mirroring()),
+            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, ines.mirroring),
         };
     }
 };

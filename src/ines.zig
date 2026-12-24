@@ -54,31 +54,28 @@ const Header = packed struct(u128) {
     unused5: u8,
 };
 
-pub const ParseError = error{ TruncatedRom, MissingPrgRom };
+const magic_number = "NES\x1A";
+
+pub const ParseError = error{ MissingMagicNumber, UnsupportedTrainer, TruncatedRom, MissingPrgRom };
 
 pub const INes = struct {
-    header: Header,
+    /// Never empty. Its length is a multiple of 16 KB.
     prg_rom: []const u8,
+    /// Empty when the cartridge has CHR-RAM. Its length is a multiple of 8 KB.
     chr_rom: []const u8,
-
-    pub fn mapper_id(self: *const INes) u8 {
-        const lo = @as(u8, self.header.flags6.mapper_number_lo);
-        const hi = @as(u8, self.header.flags7.mapper_number_hi);
-        return (hi << 4) | lo;
-    }
-
-    pub fn mirroring(self: *const INes) Mirroring {
-        return if (self.header.flags6.nametable_arrangement == 1) .vertical else .horizontal;
-    }
+    mapper_number: u8,
+    mirroring: Mirroring,
 };
 
+/// The result points into `bytes`.
 pub fn parse(bytes: []const u8) ParseError!INes {
+    if (!std.mem.startsWith(u8, bytes, magic_number)) return ParseError.MissingMagicNumber;
     if (bytes.len < @sizeOf(Header)) return ParseError.TruncatedRom;
     const header = std.mem.bytesAsValue(Header, bytes[0..@sizeOf(Header)]).*;
-    log.info("magic number: {X}", .{header.magic_number});
-    log.info("prg rom size: {d}", .{header.prg_rom_size});
-    log.info("chr rom size: {d}", .{header.chr_rom_size});
-    log.info("header size: {d}", .{@sizeOf(Header)});
+    const mapper_number = @as(u8, header.flags7.mapper_number_hi) << 4 | header.flags6.mapper_number_lo;
+    log.info("mapper {d}, {d} x 16 KB PRG-ROM, {d} x 8 KB CHR-ROM", .{ mapper_number, header.prg_rom_size, header.chr_rom_size });
+    // Skipping the trainer would hide failures in games that need it.
+    if (header.flags6.trainer == 1) return ParseError.UnsupportedTrainer;
     if (header.prg_rom_size == 0) return ParseError.MissingPrgRom;
     const prg_rom_start = @sizeOf(Header);
     const prg_rom_end = prg_rom_start + 16384 * @as(u32, header.prg_rom_size);
@@ -87,8 +84,51 @@ pub fn parse(bytes: []const u8) ParseError!INes {
     if (bytes.len < chr_rom_end) return ParseError.TruncatedRom;
 
     return .{
-        .header = header,
         .prg_rom = bytes[prg_rom_start..prg_rom_end],
         .chr_rom = bytes[chr_rom_start..chr_rom_end],
+        .mapper_number = mapper_number,
+        .mirroring = if (header.flags6.nametable_arrangement == 1) .vertical else .horizontal,
     };
+}
+
+const test_prg_rom_len = 2 * 16 * 1024;
+const test_chr_rom_len = 8 * 1024;
+
+/// Mapper 0x42 with vertical mirroring. PRG-ROM is filled with 1 and CHR-ROM with 2.
+fn buildImage() [16 + test_prg_rom_len + test_chr_rom_len]u8 {
+    const header = "NES\x1A".* ++ [_]u8{ 2, 1, 0x21, 0x40 } ++ [_]u8{0} ** 8;
+    return header ++ [_]u8{1} ** test_prg_rom_len ++ [_]u8{2} ** test_chr_rom_len;
+}
+
+test "a valid image is split into PRG-ROM, CHR-ROM, mapper number and mirroring" {
+    const image = buildImage();
+    const ines = try parse(&image);
+    try std.testing.expectEqualSlices(u8, &@as([test_prg_rom_len]u8, @splat(1)), ines.prg_rom);
+    try std.testing.expectEqualSlices(u8, &@as([test_chr_rom_len]u8, @splat(2)), ines.chr_rom);
+    try std.testing.expectEqual(0x42, ines.mapper_number);
+    try std.testing.expectEqual(.vertical, ines.mirroring);
+}
+
+test "an image without the magic number is rejected" {
+    var image = buildImage();
+    image[3] = 0;
+    try std.testing.expectError(error.MissingMagicNumber, parse(&image));
+}
+
+test "an image with a trainer is rejected" {
+    var image = buildImage();
+    image[6] |= 0x04;
+    try std.testing.expectError(error.UnsupportedTrainer, parse(&image));
+}
+
+test "an image without PRG-ROM is rejected" {
+    var image = buildImage();
+    image[4] = 0;
+    try std.testing.expectError(error.MissingPrgRom, parse(&image));
+}
+
+test "an image shorter than its header or than the header declares is rejected" {
+    const image = buildImage();
+    try std.testing.expectError(error.TruncatedRom, parse(image[0..15]));
+    try std.testing.expectError(error.TruncatedRom, parse(image[0 .. image.len - 1]));
 }

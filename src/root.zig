@@ -16,6 +16,7 @@ test {
     _ = @import("./palette.zig");
     _ = @import("./ppu.zig");
     _ = @import("./cartridge.zig");
+    _ = @import("./ines.zig");
     _ = @import("./nes.zig");
     _ = @import("./apu.zig");
     _ = @import("./mapper/mmc3.zig");
