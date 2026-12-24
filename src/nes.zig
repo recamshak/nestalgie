@@ -1,9 +1,7 @@
 const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const PpuMemory = @import("./mapper/ppu_memory.zig").PpuMemory;
-const PrgWindows = @import("./mapper/prg_memory.zig").PrgWindows;
 const prg_window_size = @import("./mapper/prg_memory.zig").prg_window_size;
-const prg_windows_start = @import("./mapper/prg_memory.zig").prg_windows_start;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
@@ -28,10 +26,6 @@ pub fn Nes(comptime Frontend: type) type {
         apu: Apu,
         controller: Controller,
         cartridge: Cartridge,
-
-        /// Copy of `cartridge.prgWindows()`, which lets reads bypass the mapper switch.
-        /// Keeping the windows in the `Cartridge` instead made drawn frames about 0.6% slower on the ESP32-S3.
-        prg_windows: PrgWindows,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
         total_cpu_cycles: u64 = 0,
@@ -42,14 +36,14 @@ pub fn Nes(comptime Frontend: type) type {
             return switch (address) {
                 0x0000...0x1FFF => self.internal_ram[address & 0x07FF],
                 0x2000...0x5FFF => self.readRegister(address),
-                0x6000...0xFFFF => self.readPrg(address),
+                0x6000...0xFFFF => self.cartridge.readPrg(address),
             };
         }
 
         /// `read_u8` for the instruction stream, which is nearly always in PRG-ROM. The other paths are out of line
         /// to keep the instruction handlers small in the 32 KB instruction cache of the ESP32-S3.
         pub inline fn readCode(self: *Self, address: u16) u8 {
-            if (address >= 0x6000) return self.readPrg(address);
+            if (address >= 0x6000) return self.cartridge.readPrg(address);
             return self.readCodeOutsidePrgRom(address);
         }
 
@@ -62,14 +56,6 @@ pub fn Nes(comptime Frontend: type) type {
                 0x0000...0x1FFF => self.internal_ram[address & 0x07FF] = value,
                 else => self.writeRegisterOrMapper(address, value),
             }
-        }
-
-        inline fn readPrg(self: *const Self, address: u16) u8 {
-            return self.prgWindow(address)[address % prg_window_size];
-        }
-
-        inline fn prgWindow(self: *const Self, address: u16) *const [prg_window_size]u8 {
-            return self.prg_windows[(address - prg_windows_start) / prg_window_size];
         }
 
         /// Every bus access in the CPU instruction handlers would otherwise hold a copy of the register code.
@@ -98,7 +84,6 @@ pub fn Nes(comptime Frontend: type) type {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
                     self.apu.catchUp(self.total_cpu_cycles);
                     self.cartridge.write_u8(address, value);
-                    self.prg_windows = self.cartridge.prgWindows();
                     self.updateMapperIrq();
                 },
                 else => {},
@@ -119,7 +104,7 @@ pub fn Nes(comptime Frontend: type) type {
             return switch (address) {
                 0x0000...0x1FFF => self.internal_ram[address & 0x07FF ..].ptr,
                 0x2000...0x5FFF => @panic("OAM DMA from registers is not supported"),
-                0x6000...0xFFFF => self.prgWindow(address)[address % prg_window_size ..].ptr,
+                0x6000...0xFFFF => self.cartridge.prgWindow(address)[address % prg_window_size ..].ptr,
             };
         }
 
@@ -140,7 +125,6 @@ pub fn Nes(comptime Frontend: type) type {
                 .apu = Apu.init(&self.cpu, self, frontend, audio),
                 .controller = .{},
                 .cartridge = cartridge,
-                .prg_windows = cartridge.prgWindows(),
             };
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));

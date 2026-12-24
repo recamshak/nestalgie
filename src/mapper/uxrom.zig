@@ -1,44 +1,27 @@
-const std = @import("std");
-const INes = @import("../ines.zig").INes;
 const prg_memory = @import("prg_memory.zig");
 const PrgWindows = prg_memory.PrgWindows;
-
-const prg_bank_size = 16 * 1024;
+const prgRomWindow = prg_memory.prgRomWindow;
 
 pub const UXROM = struct {
     prg_rom: []const u8,
-    prg_bank_count: u8,
-    active_prg_bank: *const [prg_bank_size]u8,
-    fixed_prg_bank: *const [prg_bank_size]u8,
-
-    fn prgBank(self: *const UXROM, index: usize) *const [prg_bank_size]u8 {
-        return self.prg_rom[index * prg_bank_size ..][0..prg_bank_size];
-    }
+    /// 16 KB bank at $8000. The last one is fixed at $C000.
+    selected_bank: u8 = 0,
 
     pub fn prgWindows(self: *const UXROM) PrgWindows {
+        const window_count = self.prg_rom.len / prg_memory.prg_window_size;
+        const selected = @as(usize, self.selected_bank) * 2;
+        const last = prgRomWindow(self.prg_rom, window_count - 1);
         return .{
-            self.fixed_prg_bank[prg_memory.prg_window_size..],
-            self.active_prg_bank[0..prg_memory.prg_window_size],
-            self.active_prg_bank[prg_memory.prg_window_size..],
-            self.fixed_prg_bank[0..prg_memory.prg_window_size],
-            self.fixed_prg_bank[prg_memory.prg_window_size..],
+            last,
+            prgRomWindow(self.prg_rom, selected),
+            prgRomWindow(self.prg_rom, selected + 1),
+            prgRomWindow(self.prg_rom, window_count - 2),
+            last,
         };
     }
 
-    pub inline fn write_u8(self: *UXROM, _: u16, value: u8) void {
-        self.active_prg_bank = self.prgBank(value % self.prg_bank_count);
-    }
-
-    pub fn from_ines(ines: *const INes) UXROM {
-        std.log.info("Header: {any}", .{ines.header});
-        var uxrom: UXROM = .{
-            .prg_rom = ines.prg_rom,
-            .prg_bank_count = ines.header.prg_rom_size,
-            .active_prg_bank = undefined,
-            .fixed_prg_bank = undefined,
-        };
-        uxrom.active_prg_bank = uxrom.prgBank(0);
-        uxrom.fixed_prg_bank = uxrom.prgBank(uxrom.prg_bank_count - 1);
-        return uxrom;
+    pub fn write_u8(self: *UXROM, value: u8, prg_windows: *PrgWindows) void {
+        self.selected_bank = value;
+        prg_windows.* = self.prgWindows();
     }
 };

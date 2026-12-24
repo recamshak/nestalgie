@@ -1,10 +1,9 @@
 //! https://www.nesdev.org/wiki/MMC3
 const std = @import("std");
-const INes = @import("../ines.zig").INes;
 const PpuMemory = @import("ppu_memory.zig").PpuMemory;
 const prg_memory = @import("prg_memory.zig");
-const PrgWindow = prg_memory.PrgWindow;
 const PrgWindows = prg_memory.PrgWindows;
+const prgRomWindow = prg_memory.prgRomWindow;
 
 pub const PrgRam = [prg_memory.prg_window_size]u8;
 
@@ -26,29 +25,30 @@ pub const MMC3 = struct {
 
     pub fn prgWindows(self: *const MMC3) PrgWindows {
         const bank_count = self.prg_rom.len / prg_memory.prg_window_size;
-        const switchable = self.prgBank(self.bank_registers[6]);
-        const second_to_last = self.prgBank(bank_count - 2);
+        const switchable = prgRomWindow(self.prg_rom, self.bank_registers[6]);
+        const second_to_last = prgRomWindow(self.prg_rom, bank_count - 2);
         const at_8000, const at_c000 = switch (self.bank_select.prg_mode) {
             .switchable_8000 => .{ switchable, second_to_last },
             .switchable_c000 => .{ second_to_last, switchable },
         };
-        return .{ self.prg_ram, at_8000, self.prgBank(self.bank_registers[7]), at_c000, self.prgBank(bank_count - 1) };
+        return .{
+            self.prg_ram,
+            at_8000,
+            prgRomWindow(self.prg_rom, self.bank_registers[7]),
+            at_c000,
+            prgRomWindow(self.prg_rom, bank_count - 1),
+        };
     }
 
-    fn prgBank(self: *const MMC3, index: usize) PrgWindow {
-        const bank_count = self.prg_rom.len / prg_memory.prg_window_size;
-        return self.prg_rom[index % bank_count * prg_memory.prg_window_size ..][0..prg_memory.prg_window_size];
-    }
-
-    pub fn write_u8(self: *MMC3, address: u16, value: u8, ppu_memory: *PpuMemory) void {
+    pub fn write_u8(self: *MMC3, address: u16, value: u8, prg_windows: *PrgWindows, ppu_memory: *PpuMemory) void {
         switch (address & 0xE001) {
             0x8000 => {
                 self.bank_select = @bitCast(value);
-                self.mapChrWindows(ppu_memory);
+                self.mapBanks(prg_windows, ppu_memory);
             },
             0x8001 => {
                 self.bank_registers[self.bank_select.register] = value;
-                self.mapChrWindows(ppu_memory);
+                self.mapBanks(prg_windows, ppu_memory);
             },
             0xA000 => ppu_memory.setMirroring(if (value & 1 == 0) .vertical else .horizontal),
             0xC000 => self.scanline_counter.reload_value = value,
@@ -63,15 +63,16 @@ pub const MMC3 = struct {
         self.prg_ram[address % self.prg_ram.len] = value;
     }
 
+    fn mapBanks(self: *const MMC3, prg_windows: *PrgWindows, ppu_memory: *PpuMemory) void {
+        prg_windows.* = self.prgWindows();
+        self.mapChrWindows(ppu_memory);
+    }
+
     fn mapChrWindows(self: *const MMC3, ppu_memory: *PpuMemory) void {
         const r = &self.bank_registers;
         const banks = [8]u8{ r[0] & 0xFE, r[0] | 1, r[1] & 0xFE, r[1] | 1, r[2], r[3], r[4], r[5] };
         const swapped_index_bit: usize = if (self.bank_select.swap_pattern_tables) 4 else 0;
         for (banks, 0..) |bank, index| ppu_memory.mapChrWindow(index ^ swapped_index_bit, bank);
-    }
-
-    pub fn from_ines(ines: *const INes, prg_ram: *PrgRam) MMC3 {
-        return .{ .prg_rom = ines.prg_rom, .prg_ram = prg_ram };
     }
 
     pub fn clockScanlineCounter(self: *MMC3) void {
@@ -117,17 +118,19 @@ const TestMmc3 = struct {
     vram: [2 * kilobyte]u8 = @splat(0),
     prg_ram: PrgRam = @splat(0),
     mmc3: MMC3 = undefined,
+    prg_windows: PrgWindows = undefined,
     ppu_memory: PpuMemory = undefined,
 
     fn init(self: *TestMmc3) void {
         self.* = .{};
         for (0..test_chr_bank_count) |bank| self.chr_rom[bank * kilobyte] = @intCast(bank);
         self.mmc3 = .{ .prg_rom = &self.prg_rom, .prg_ram = &self.prg_ram };
+        self.prg_windows = self.mmc3.prgWindows();
         self.ppu_memory = .init(&self.chr_rom, &self.chr_ram, &self.vram, .vertical);
     }
 
     fn write(self: *TestMmc3, address: u16, value: u8) void {
-        self.mmc3.write_u8(address, value, &self.ppu_memory);
+        self.mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory);
     }
 
     fn selectBanks(self: *TestMmc3, mode: u8, banks: [8]u8) void {

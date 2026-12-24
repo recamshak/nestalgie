@@ -6,6 +6,7 @@ const PrgRam = @import("mapper/mmc3.zig").PrgRam;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
+const PrgWindow = prg_memory.PrgWindow;
 const PrgWindows = prg_memory.PrgWindows;
 const INes = @import("ines.zig");
 
@@ -13,6 +14,8 @@ pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
 
 pub const Cartridge = struct {
     mapper: Mapper,
+    /// PRG-ROM and PRG-RAM as currently mapped. Only a mapper register write changes the mapping.
+    prg_windows: PrgWindows,
     /// Pattern tables and nametables as currently mapped. Only a mapper register write changes the mapping.
     ppu_memory: PpuMemory,
 
@@ -29,18 +32,22 @@ pub const Cartridge = struct {
         prg_ram: PrgRam = @splat(0),
     };
 
-    /// A mapper write can change the mapping.
-    pub fn prgWindows(self: *const Cartridge) PrgWindows {
-        return switch (self.mapper) {
-            inline else => |*m| m.prgWindows(),
-        };
+    /// Reads $6000-$FFFF.
+    pub inline fn readPrg(self: *const Cartridge, address: u16) u8 {
+        return self.prgWindow(address)[address % prg_memory.prg_window_size];
+    }
+
+    /// The 8 KB window that contains `address`, which is in $6000-$FFFF.
+    pub inline fn prgWindow(self: *const Cartridge, address: u16) PrgWindow {
+        return self.prg_windows[(address - prg_memory.prg_windows_start) / prg_memory.prg_window_size];
     }
 
     /// Writes a mapper register at $8000-$FFFF.
     pub fn write_u8(self: *Cartridge, address: u16, value: u8) void {
         switch (self.mapper) {
-            .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.ppu_memory),
-            inline .nrom, .uxrom => |*m| m.write_u8(address, value),
+            .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
+            .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
+            .nrom => {},
         }
     }
 
@@ -71,9 +78,9 @@ pub const Cartridge = struct {
     pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
         const ines = try INes.parse(rom);
         const mapper: Mapper = switch (ines.mapper_id()) {
-            0 => .{ .nrom = NROM.from_ines(&ines) },
-            2 => .{ .uxrom = UXROM.from_ines(&ines) },
-            4 => .{ .mmc3 = MMC3.from_ines(&ines, &memory.prg_ram) },
+            0 => .{ .nrom = .{ .prg_rom = ines.prg_rom } },
+            2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
+            4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             else => {
                 std.log.err("Unsupported mapper with ID: {d}", .{ines.mapper_id()});
                 return CartridgeError.UnsupportedMapper;
@@ -81,6 +88,9 @@ pub const Cartridge = struct {
         };
         return .{
             .mapper = mapper,
+            .prg_windows = switch (mapper) {
+                inline else => |*m| m.prgWindows(),
+            },
             .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, ines.mirroring()),
         };
     }
@@ -98,7 +108,7 @@ fn buildRomWithNumberedBanks(comptime mapper_id: u8, comptime prg_bank_count: u8
 
 /// `expected` holds the banks at $8000, $A000, $C000 and $E000.
 fn expectPrgRomBanks(expected: [4]u8, cartridge: *const Cartridge) !void {
-    for (expected, cartridge.prgWindows()[1..]) |bank, window| try std.testing.expectEqual(bank, window[0]);
+    for (expected, cartridge.prg_windows[1..]) |bank, window| try std.testing.expectEqual(bank, window[0]);
 }
 
 test "NROM maps 32 KB in order and mirrors 16 KB, and ignores register writes" {
