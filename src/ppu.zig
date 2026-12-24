@@ -144,7 +144,6 @@ pub fn PPU(
         ppudata_read_latch: u8 = 0,
 
         scanline: u16 = 261,
-        dot: u16 = 0,
         odd_frame: bool = false,
         next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter } = .scanline_start,
 
@@ -431,7 +430,6 @@ pub fn PPU(
                     return self.latch;
                 },
                 4 => {
-                    if (self.dot <= 64) return 0xFF;
                     self.latch = self.oamBytes()[self.oamaddr];
                     return self.latch;
                 },
@@ -448,10 +446,17 @@ pub fn PPU(
             }
         }
 
+        /// Copies the 256 bytes of `data` to OAM, starting at the OAM address and wrapping at the end of OAM.
         pub fn dmaCopy(self: *Self, data: [*]const u8) void {
-            //std.debug.assert(data.len >= 256);
-            std.debug.assert(self.oamaddr == 0);
-            @memcpy(self.oamBytes()[0..], data[0..256]);
+            const oam = self.oamBytes();
+            // Games almost always start at address 0, where one copy of a fixed size is enough.
+            if (self.oamaddr == 0) {
+                @memcpy(oam[0..256], data[0..256]);
+                return;
+            }
+            const bytes_before_wrap = 256 - @as(usize, self.oamaddr);
+            @memcpy(oam[self.oamaddr..256], data[0..bytes_before_wrap]);
+            @memcpy(oam[0..self.oamaddr], data[bytes_before_wrap..256]);
         }
 
         pub inline fn write_u8(self: *Self, address: u16, value: u8) void {
@@ -794,6 +799,38 @@ test "$2007 palette reads advance the VRAM address by 1 or 32" {
         _ = system.ppu.read_u8(0x2007);
         system.writeVramAddress(0x2000);
         try std.testing.expectEqual(case.buffered, system.ppu.read_u8(0x2007));
+    }
+}
+
+test "$2004 returns the byte at the OAM address and does not advance the address" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.ppu.write_u8(0x2003, 0x41);
+    system.ppu.write_u8(0x2004, 0x5A);
+    system.ppu.write_u8(0x2004, 0x6B);
+
+    system.ppu.write_u8(0x2003, 0x41);
+
+    try std.testing.expectEqual(0x5A, system.ppu.read_u8(0x2004));
+    try std.testing.expectEqual(0x5A, system.ppu.read_u8(0x2004));
+}
+
+test "OAM DMA starts at the OAM address, wraps at the end of OAM and keeps the address" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    for (&system.oam, 0..) |*byte, index| byte.* = @intCast(index);
+    system.ppu.write_u8(0x2003, 0xFE);
+
+    system.ppu.dmaCopy(&system.oam);
+
+    try std.testing.expectEqual(0x00, system.ppu.read_u8(0x2004));
+    for ([_]struct { address: u8, value: u8 }{
+        .{ .address = 0xFF, .value = 0x01 },
+        .{ .address = 0x00, .value = 0x02 },
+        .{ .address = 0xFD, .value = 0xFF },
+    }) |case| {
+        system.ppu.write_u8(0x2003, case.address);
+        try std.testing.expectEqual(case.value, system.ppu.read_u8(0x2004));
     }
 }
 
