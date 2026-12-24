@@ -1,6 +1,6 @@
 const Envelope = @import("./envelope.zig").Envelope;
 const Timer = @import("./timer.zig").Timer;
-const length_counter_loads = @import("./length_counter.zig").loads;
+const LengthCounter = @import("./length_counter.zig").LengthCounter;
 
 /// `$400C`.
 pub const Control = packed struct(u8) {
@@ -27,9 +27,7 @@ envelope: Envelope = .{},
 /// CPU cycles between two shifts of the shift register.
 period: u12 = period_table[0],
 timer: Timer = .{},
-length_counter: u8 = 0,
-length_counter_halt: bool = false,
-enabled: bool = false,
+length_counter: LengthCounter = .{},
 
 /// NTSC shift periods in CPU cycles, indexed by the low four bits of `$400E`.
 pub const period_table = [_]u12{ 4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068 };
@@ -38,7 +36,7 @@ const Self = @This();
 
 pub fn writeControl(self: *Self, value: Control) void {
     self.envelope.control = value.envelope;
-    self.length_counter_halt = value.envelope.loop;
+    self.length_counter.halted = value.envelope.loop;
 }
 
 pub fn writeModeAndPeriod(self: *Self, value: ModeAndPeriod) void {
@@ -47,13 +45,12 @@ pub fn writeModeAndPeriod(self: *Self, value: ModeAndPeriod) void {
 }
 
 pub fn writeLength(self: *Self, value: Length) void {
-    if (self.enabled) self.length_counter = length_counter_loads[value.length_index];
+    self.length_counter.load(value.length_index);
     self.envelope.restart();
 }
 
 pub fn setEnabled(self: *Self, enabled: bool) void {
-    self.enabled = enabled;
-    if (!enabled) self.length_counter = 0;
+    self.length_counter.setEnabled(enabled);
 }
 
 /// Runs `cycles` CPU cycles and returns the sum of the output level over them.
@@ -80,14 +77,8 @@ fn shift(self: *Self) void {
     self.shift_register = (self.shift_register >> 1) | (feedback << 14);
 }
 
-pub fn clockLengthCounter(self: *Self) void {
-    if (self.length_counter > 0 and !self.length_counter_halt) {
-        self.length_counter -= 1;
-    }
-}
-
 fn isMuted(self: *const Self) bool {
-    return self.length_counter == 0 or self.envelope.volume() == 0;
+    return !self.length_counter.isActive() or self.envelope.volume() == 0;
 }
 
 /// 1 while the shift register lets the envelope volume through.
@@ -162,6 +153,6 @@ test "a noise batch sums the same output as single cycles" {
 test "the loop flag of $400C halts the length counter" {
     var noise = startedNoise(0, 15);
     noise.writeControl(.{ .envelope = .{ .volume_or_period = 15, .constant_volume = true, .loop = true } });
-    noise.clockLengthCounter();
-    try testing.expectEqual(254, noise.length_counter);
+    noise.length_counter.clock();
+    try testing.expectEqual(254, noise.length_counter.count);
 }

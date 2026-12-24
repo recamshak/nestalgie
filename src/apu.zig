@@ -1,7 +1,6 @@
 const std = @import("std");
 const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
-const length_counter_loads = @import("./apu/length_counter.zig").loads;
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig");
 
@@ -215,9 +214,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 0x4005 => self.pulse2.writeSweep(@bitCast(value), .twos_complement),
                 0x4006 => self.pulse2.writeTimerLow(value),
                 0x4007 => self.pulse2.writeTimerHigh(@bitCast(value)),
-                0x4008 => self.writeTriangleControl(value),
-                0x400A => self.writeTriangleTimerLow(value),
-                0x400B => self.writeTriangleTimerHigh(value),
+                0x4008 => self.triangle.writeControl(@bitCast(value)),
+                0x400A => self.triangle.writeTimerLow(value),
+                0x400B => self.triangle.writeTimerHigh(@bitCast(value)),
                 0x400C => self.noise.writeControl(@bitCast(value)),
                 0x400E => self.noise.writeModeAndPeriod(@bitCast(value)),
                 0x400F => self.noise.writeLength(@bitCast(value)),
@@ -238,10 +237,10 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         pub fn readStatus(self: *Self, cycle: u64) u8 {
             self.catchUp(cycle);
             const status: StatusPayload = .{
-                .enable_pulse1 = self.pulse1.length_counter > 0,
-                .enable_pulse2 = self.pulse2.length_counter > 0,
-                .enable_triangle = self.triangle.length_counter > 0,
-                .enable_noise = self.noise.length_counter > 0,
+                .enable_pulse1 = self.pulse1.length_counter.isActive(),
+                .enable_pulse2 = self.pulse2.length_counter.isActive(),
+                .enable_triangle = self.triangle.length_counter.isActive(),
+                .enable_noise = self.noise.length_counter.isActive(),
                 .enable_dmc = self.dmc.isActive(),
                 .frame_interrupt = self.frame_interrupt,
                 .dmc_interrupt = self.dmc.interrupt,
@@ -256,32 +255,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.cpu.set_irq(.apu, @intFromBool(self.frame_interrupt or self.dmc.interrupt));
         }
 
-        fn writeTriangleControl(self: *Self, value: u8) void {
-            self.triangle.control_flag = (value & 0x80) != 0;
-            self.triangle.linear_counter_reload_value = @truncate(value & 0x7F);
-        }
-
-        fn writeTriangleTimerLow(self: *Self, value: u8) void {
-            self.triangle.timer_period = (self.triangle.timer_period & 0x700) | @as(u11, value);
-        }
-
-        fn writeTriangleTimerHigh(self: *Self, value: u8) void {
-            const timer_high: u11 = @as(u11, value & 0x07) << 8;
-            self.triangle.timer_period = (self.triangle.timer_period & 0x0FF) | timer_high;
-
-            if (self.triangle.enabled) {
-                const length_index: u5 = @truncate(value >> 3);
-                self.triangle.length_counter = length_counter_loads[length_index];
-            }
-
-            self.triangle.linear_counter_reload_flag = true;
-        }
-
         fn writeStatus(self: *Self, value: StatusPayload) void {
-            self.pulse1.length_counter_halt = !value.enable_pulse1;
-            if (!value.enable_pulse1) self.pulse1.length_counter = 0;
-            self.pulse2.length_counter_halt = !value.enable_pulse2;
-            if (!value.enable_pulse2) self.pulse2.length_counter = 0;
+            self.pulse1.setEnabled(value.enable_pulse1);
+            self.pulse2.setEnabled(value.enable_pulse2);
             self.triangle.setEnabled(value.enable_triangle);
             self.noise.setEnabled(value.enable_noise);
             self.dmc.setEnabled(value.enable_dmc, self.bus);
@@ -312,12 +288,12 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         }
 
         fn clockHalfFrame(self: *Self) void {
-            self.pulse1.clockLengthCounter();
-            self.pulse2.clockLengthCounter();
+            self.pulse1.length_counter.clock();
+            self.pulse2.length_counter.clock();
             self.pulse1.clockSweep();
             self.pulse2.clockSweep();
-            self.triangle.clockLengthCounter();
-            self.noise.clockLengthCounter();
+            self.triangle.length_counter.clock();
+            self.noise.length_counter.clock();
         }
 
         fn advanceChannels(self: *Self, cycles: u32) void {
@@ -523,12 +499,12 @@ fn expectSequencerClocks(system: *HeadlessNes, before_first: SequencerClocks, ex
     for (expected_after_each_step) |after| {
         apu.catchUp(after.cycle - 1);
         try std.testing.expectEqual(before.decay_level, apu.pulse1.envelope.volume());
-        try std.testing.expectEqual(before.length_counter, apu.pulse1.length_counter);
+        try std.testing.expectEqual(before.length_counter, apu.pulse1.length_counter.count);
         try std.testing.expectEqual(before.irq, system.nes.cpu.irq_sources.apu);
 
         apu.catchUp(after.cycle);
         try std.testing.expectEqual(after.decay_level, apu.pulse1.envelope.volume());
-        try std.testing.expectEqual(after.length_counter, apu.pulse1.length_counter);
+        try std.testing.expectEqual(after.length_counter, apu.pulse1.length_counter.count);
         try std.testing.expectEqual(after.irq, system.nes.cpu.irq_sources.apu);
         before = after;
     }
@@ -546,11 +522,11 @@ test "a $4017 write selects the 5-step sequence, restarts it and clocks every un
     const write_cycle = 10_000;
     apu.catchUp(write_cycle);
     try std.testing.expectEqual(15, apu.pulse1.envelope.volume());
-    try std.testing.expectEqual(254, apu.pulse1.length_counter);
+    try std.testing.expectEqual(254, apu.pulse1.length_counter.count);
 
     apu.writeRegister(write_cycle, 0x4017, 0x80);
     try std.testing.expectEqual(14, apu.pulse1.envelope.volume());
-    try std.testing.expectEqual(253, apu.pulse1.length_counter);
+    try std.testing.expectEqual(253, apu.pulse1.length_counter.count);
 
     try expectSequencerClocks(&system, .{ .cycle = write_cycle, .decay_level = 14, .length_counter = 253 }, &.{
         .{ .cycle = write_cycle + 7457, .decay_level = 13, .length_counter = 253 },

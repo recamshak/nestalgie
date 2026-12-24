@@ -1,7 +1,7 @@
 const Envelope = @import("./envelope.zig").Envelope;
 const Timer = @import("./timer.zig").Timer;
 const Sequence = @import("./timer.zig").Sequence;
-const length_counter_loads = @import("./length_counter.zig").loads;
+const LengthCounter = @import("./length_counter.zig").LengthCounter;
 
 pub const Duty = enum(u2) {
     one_eighth = 0,
@@ -56,8 +56,8 @@ timer: Timer = .{},
 period: u16 = 0,
 envelope: Envelope = .{},
 sweep: Sweep = .{},
-length_counter: u8 = 0,
-length_counter_halt: bool = false,
+/// Always enabled, which is the first error described at `setEnabled`.
+length_counter: LengthCounter = .{ .enabled = true },
 duty: Duty = .one_eighth,
 sequencer_step: u3 = 0,
 
@@ -65,7 +65,7 @@ const Self = @This();
 
 pub fn writeControl(self: *Self, value: Control) void {
     self.envelope.control = value.envelope;
-    self.length_counter_halt = value.envelope.loop;
+    self.length_counter.halted = value.envelope.loop;
     self.duty = value.duty;
 }
 
@@ -86,9 +86,17 @@ pub fn writeTimerLow(self: *Self, value: u8) void {
 
 pub fn writeTimerHigh(self: *Self, value: TimerHigh) void {
     self.period = self.period & 0x0FF | @as(u11, value.period_high) << 8;
-    self.length_counter = length_counter_loads[value.length_index];
+    self.length_counter.load(value.length_index);
     self.sequencer_step = 0;
     self.envelope.restart();
+}
+
+/// TODO: Two known errors differ from the other channels. A disabled pulse channel still accepts length loads,
+/// and enabling or disabling it overwrites the halt flag of `$4000` and `$4004`.
+pub fn setEnabled(self: *Self, enabled: bool) void {
+    self.length_counter.setEnabled(enabled);
+    self.length_counter.enabled = true;
+    self.length_counter.halted = !enabled;
 }
 
 /// Runs `cycles` CPU cycles and returns the sum of the output level over them.
@@ -99,12 +107,6 @@ pub fn advance(self: *Self, cycles: u32) u32 {
     defer self.sequencer_step +%= @truncate(span.steps);
     if (self.isMuted()) return 0;
     return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)].spanSum(self.sequencer_step, span, period_cycles);
-}
-
-pub fn clockLengthCounter(self: *Self) void {
-    if (self.length_counter > 0 and !self.length_counter_halt) {
-        self.length_counter -= 1;
-    }
 }
 
 pub fn clockSweep(self: *Self) void {
@@ -128,7 +130,7 @@ pub fn clockSweep(self: *Self) void {
 }
 
 fn isMuted(self: *const Self) bool {
-    return self.length_counter == 0 or self.period < 8 or self.period > 0x07FF;
+    return !self.length_counter.isActive() or self.period < 8 or self.period > 0x07FF;
 }
 
 pub fn getSample(self: *const Self) u8 {

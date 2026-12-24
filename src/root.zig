@@ -18,7 +18,9 @@ test {
     _ = @import("./nes.zig");
     _ = @import("./apu.zig");
     _ = @import("./mapper/mmc3.zig");
+    _ = @import("./apu/length_counter.zig");
     _ = @import("./apu/pulse.zig");
+    _ = @import("./apu/triangle.zig");
     _ = @import("./apu/timer.zig");
     _ = @import("./apu/noise.zig");
     _ = @import("./apu/dmc.zig");
