@@ -170,11 +170,6 @@ pub fn PPU(
             return address & 0xFF00 == 0x3F00;
         }
 
-        inline fn readVram(self: *Self, address: u16) u8 {
-            if (isPaletteAddress(address)) return self.palette[mapPaletteAddress(address)];
-            return self.bus.ppuMemory().read(address);
-        }
-
         inline fn writeVram(self: *Self, address: u16, value: u8) void {
             if (isPaletteAddress(address)) {
                 self.palette[mapPaletteAddress(address)] = @truncate(value);
@@ -436,11 +431,13 @@ pub fn PPU(
                     return self.latch;
                 },
                 7 => {
-                    defer {
-                        self.ppudata_read_latch = self.readVram(self.vramAddress());
-                        self.incVramAddress();
-                    }
-                    return self.ppudata_read_latch;
+                    const vram_address = self.vramAddress();
+                    const buffered = self.ppudata_read_latch;
+                    // Palette addresses fill the buffer too, with the nametable byte that the memory map mirrors there.
+                    self.ppudata_read_latch = self.bus.ppuMemory().read(vram_address);
+                    self.incVramAddress();
+                    if (isPaletteAddress(vram_address)) return self.palette[mapPaletteAddress(vram_address)];
+                    return buffered;
                 },
                 else => return self.latch,
             }
@@ -713,6 +710,11 @@ fn TestSystem(comptime Frontend: type) type {
             self.ppu.write_u8(0x2006, @truncate(address));
         }
 
+        fn writeVram(self: *Self, address: u16, value: u8) void {
+            self.writeVramAddress(address);
+            self.ppu.write_u8(0x2007, value);
+        }
+
         /// Returns the first scanline on which sprite 0 hit is set, or null.
         fn runFrame(self: *Self, video: FrameVideo) ?u16 {
             self.ppu.dmaCopy(&self.oam);
@@ -728,24 +730,61 @@ fn TestSystem(comptime Frontend: type) type {
 
 const FramebufferSystem = TestSystem(FramebufferFrontend);
 
-test "$2007 accesses pattern tables, nametables and the mirrored palette through the read buffer" {
+test "$2007 reads pattern tables and nametables through the read buffer" {
     var system: FramebufferSystem = undefined;
     system.init();
     const cases = [_]struct { written: u16, read: u16, value: u8 }{
         .{ .written = 0x1234, .read = 0x1234, .value = 0x5A },
         .{ .written = 0x2005, .read = 0x2805, .value = 0x6B },
-        .{ .written = 0x3F10, .read = 0x3F00, .value = 0x2C },
-        .{ .written = 0x3FF1, .read = 0x3F11, .value = 0x1D },
     };
 
     for (cases) |case| {
-        system.writeVramAddress(case.written);
-        system.ppu.write_u8(0x2007, case.value);
+        system.writeVram(case.written, case.value);
     }
     for (cases) |case| {
         system.writeVramAddress(case.read);
         _ = system.ppu.read_u8(0x2007);
         try std.testing.expectEqual(case.value, system.ppu.read_u8(0x2007));
+    }
+}
+
+test "$2007 returns mirrored palette entries at once and buffers the nametable byte under them" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    const cases = [_]struct { written: u16, read: u16, color: u8, nametable: u16, nametable_byte: u8 }{
+        .{ .written = 0x3F10, .read = 0x3F00, .color = 0x2C, .nametable = 0x2F00, .nametable_byte = 0x5A },
+        .{ .written = 0x3F11, .read = 0x3FF1, .color = 0x1D, .nametable = 0x2FF1, .nametable_byte = 0x6B },
+    };
+
+    for (cases) |case| {
+        system.writeVram(case.written, case.color);
+        system.writeVram(case.nametable, case.nametable_byte);
+    }
+    for (cases) |case| {
+        system.writeVramAddress(case.read);
+        try std.testing.expectEqual(case.color, system.ppu.read_u8(0x2007));
+        system.writeVramAddress(0x2000);
+        try std.testing.expectEqual(case.nametable_byte, system.ppu.read_u8(0x2007));
+    }
+}
+
+test "$2007 palette reads advance the VRAM address by 1 or 32" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    // Palette mirroring hides a step of 32, so the bytes buffered by the second read tell the addresses apart.
+    system.writeVram(0x2F02, 0x5A);
+    system.writeVram(0x2F21, 0x6B);
+
+    for ([_]struct { increment: u1, buffered: u8 }{
+        .{ .increment = 0, .buffered = 0x5A },
+        .{ .increment = 1, .buffered = 0x6B },
+    }) |case| {
+        system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vram_address_increment = case.increment }));
+        system.writeVramAddress(0x3F01);
+        _ = system.ppu.read_u8(0x2007);
+        _ = system.ppu.read_u8(0x2007);
+        system.writeVramAddress(0x2000);
+        try std.testing.expectEqual(case.buffered, system.ppu.read_u8(0x2007));
     }
 }
 
