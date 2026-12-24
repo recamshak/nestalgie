@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds and flashes the headless benchmark firmware and prints its cycles per frame.
 
-`src/Benchmark.zig` defines the scenarios. They need the Super Mario Bros. ROM.
+`src/Benchmark.zig` defines the scenarios. They need the Super Mario Bros. ROM as the first file of the SD card.
 """
 
 import argparse
@@ -24,7 +24,7 @@ def main():
     port = args.port or board.find_port()
     if not args.no_flash:
         discard_sdkconfig()
-        board.build_and_flash(port, args.rom, BUILD_DIR, "sdkconfig.benchmark")
+        board.build_and_flash(port, BUILD_DIR, "sdkconfig.benchmark")
     rows = benchmark_report.read_report(echo(board.read_lines(port, TIMEOUT_S)))
     if rows is None:
         sys.exit(f"No benchmark report within {TIMEOUT_S} s. Is this the benchmark firmware?")

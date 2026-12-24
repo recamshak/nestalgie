@@ -14,19 +14,16 @@ ESPRESSIF_USB_VID = 0x303A
 
 def add_arguments(parser):
     parser.add_argument("-p", "--port", default=os.environ.get("ESPPORT"), help="serial port, found by USB vendor ID when omitted")
-    parser.add_argument("--rom", help="iNES ROM, relative to esp-idf/. CMake caches it in the build directory.")
     parser.add_argument("--no-flash", action="store_true", help="capture from the firmware this script flashed last")
 
 
-def build_and_flash(port, rom, build_dir, sdkconfig_overlay):
+def build_and_flash(port, build_dir, sdkconfig_overlay):
     """Layers `sdkconfig_overlay` over `sdkconfig.defaults`. The regular `build/` and `sdkconfig` stay untouched."""
     command = [
         "idf.py", "-C", PROJECT_DIR, "-B", build_dir,
         f"-DSDKCONFIG={os.path.join(build_dir, 'sdkconfig')}",
         f"-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;{sdkconfig_overlay}",
     ]
-    if rom:
-        command.append(f"-DROM={rom}")
     if subprocess.run([*command, "-p", port, "build", "flash"], stdout=sys.stderr).returncode != 0:
         sys.exit("idf.py build flash failed")
 

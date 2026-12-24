@@ -170,3 +170,9 @@ pub const I2sStdConfig = extern struct {
         std.debug.assert(@sizeOf(I2sStdConfig) == 72);
     }
 };
+
+/// Storage for an `sdmmc_card_t` from `sd_protocol_types.h`, which only IDF functions access. translate-c demotes
+/// the C struct to an opaque type because of its bitfields. `main/zig_cimport.c` asserts its size.
+pub const SdmmcCard = extern struct {
+    storage: [196]u8 align(@alignOf(u32)),
+};

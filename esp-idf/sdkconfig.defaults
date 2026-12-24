@@ -7,3 +7,12 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 # The emulator loop never yields, so the idle task never resets the task watchdog.
 CONFIG_ESP_TASK_WDT_EN=n
+# PSRAM holds the ROM. Only `heap_caps_malloc` allocates from it, so every other allocation stays in internal RAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# The largest sector size FatFs supports sizes its buffers. SD card sectors have 512 bytes.
+CONFIG_WL_SECTOR_SIZE_512=y
+# FatFs and the SD card driver leave less than 600 bytes of the default 3584.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

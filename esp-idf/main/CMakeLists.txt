@@ -1,6 +1,8 @@
+set(idf_requirements esp_driver_gpio esp_driver_i2s esp_driver_sdspi esp_driver_spi esp_lcd esp_psram esp_timer fatfs)
+
 idf_component_register(
     SRCS "zig_cimport.c"
-    PRIV_REQUIRES esp_driver_i2s esp_driver_spi esp_lcd esp_timer
+    PRIV_REQUIRES ${idf_requirements}
     LDFRAGMENTS "linker.lf"
 )
 
@@ -10,10 +12,6 @@ endif()
 if(NOT DEFINED ENV{XTENSA_ZIG})
     message(FATAL_ERROR "XTENSA_ZIG must point to the Espressif-fork zig binary, see mise.toml")
 endif()
-if(NOT ROM)
-    message(FATAL_ERROR "Select the iNES ROM with idf.py -DROM=<path>")
-endif()
-get_filename_component(rom_path "${ROM}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
 set(ZIG_OPTIMIZE "ReleaseFast" CACHE STRING "Zig optimize mode of the frontend library")
 
 set(zig_package_dir "${CMAKE_SOURCE_DIR}")
@@ -47,7 +45,6 @@ add_custom_target(nestalgie_zig_build
         -Dtarget=xtensa-freestanding-none
         -Dcpu=${IDF_TARGET}
         -Doptimize=${ZIG_OPTIMIZE}
-        -Drom=${rom_path}
         -Dcimport-include=${cimport_include_dir}
         --cache-dir "${CMAKE_BINARY_DIR}/zig-cache"
         --prefix "${zig_prefix}"
@@ -57,6 +54,6 @@ add_custom_target(nestalgie_zig_build
     VERBATIM
 )
 
-add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES esp_driver_i2s esp_driver_spi esp_lcd esp_timer log esp_system)
+add_prebuilt_library(nestalgie_zig "${zig_library}" PRIV_REQUIRES ${idf_requirements} log esp_system)
 add_dependencies(nestalgie_zig nestalgie_zig_build)
 target_link_libraries(${COMPONENT_LIB} PRIVATE nestalgie_zig)

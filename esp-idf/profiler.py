@@ -31,7 +31,7 @@ def main():
     else:
         port = args.port or board.find_port()
         if not args.no_flash:
-            board.build_and_flash(port, args.rom, BUILD_DIR, "sdkconfig.profile")
+            board.build_and_flash(port, BUILD_DIR, "sdkconfig.profile")
         capture_path = os.path.join(BUILD_DIR, "profile.log")
         lines = capture(port, args.duration, capture_path)
         print(f"Saved the capture to {capture_path}", file=sys.stderr)

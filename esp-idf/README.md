@@ -8,14 +8,18 @@ ESP-IDF drives the build. `main/CMakeLists.txt` preprocesses the IDF headers lis
 
 ```sh
 mise trust esp-idf/mise.toml
-idf.py -C esp-idf -DROM=../roms/smb.nes build flash monitor
+idf.py -C esp-idf build flash monitor
 ```
 
-`ROM` is an iNES file, relative to `esp-idf/`, embedded into the firmware. CMake caches it, so later builds keep the same ROM until another `-DROM` is given. `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
+`-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the LCD pins, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD and the SD card under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the other LCD pins, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
 An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings.
+
+## Game
+
+The SD card needs a FAT32 volume with an iNES file in its root directory, in the first partition of the card. The firmware runs the first file in directory order, which is usually the order in which the files were copied. `src/SdCard.zig` reads it into PSRAM. A missing card or an unsupported file logs the error on the console and restarts the chip.
 
 ## Test
 
@@ -26,12 +30,12 @@ An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkc
 `profiler.py` builds the firmware with `CONFIG_NESTALGIE_PROFILER` in `build-profile/`, flashes it, captures the console for the given duration and prints where CPU0 spends its time. `sdkconfig.profile` layers the profiler and a USB Serial/JTAG console over `sdkconfig.defaults`, and `build-profile/sdkconfig` holds the result, so `build/` and `sdkconfig` stay untouched.
 
 ```sh
-esp-idf/profiler.py --rom ../roms/smb.nes 30s
+esp-idf/profiler.py 30s
 esp-idf/profiler.py 30s --folded /tmp/nestalgie.folded
 esp-idf/profiler.py --input esp-idf/build-profile/profile.log
 ```
 
-`--rom` is needed on the first run only, because CMake caches it. The script symbolizes addresses with the ELF and toolchain recorded in `build-profile/project_description.json`, and resolves ROM functions with the ROM ELF in `ESP_ROM_ELF_DIR`. Each capture is saved to `build-profile/profile.log`, which `--input` analyzes again. The report has functions by self and total samples, source lines and instructions by self samples. Inlined functions count as their own frames, so the lines and functions of the core show through the few physical functions that `ReleaseFast` leaves. Instruction addresses match `xtensa-esp32s3-elf-objdump -d build-profile/nestalgie.elf`. `--folded` writes stacks for `flamegraph.pl`, `inferno-flamegraph` or speedscope.
+The script symbolizes addresses with the ELF and toolchain recorded in `build-profile/project_description.json`, and resolves ROM functions with the ROM ELF in `ESP_ROM_ELF_DIR`. Each capture is saved to `build-profile/profile.log`, which `--input` analyzes again. The report has functions by self and total samples, source lines and instructions by self samples. Inlined functions count as their own frames, so the lines and functions of the core show through the few physical functions that `ReleaseFast` leaves. Instruction addresses match `xtensa-esp32s3-elf-objdump -d build-profile/nestalgie.elf`. `--folded` writes stacks for `flamegraph.pl`, `inferno-flamegraph` or speedscope.
 
 `src/Profiler.zig` describes the sampling and the console format. `idf.py -B build-profile menuconfig` in this directory sets the sample rate, the backtrace depth and the batch size under "Nestalgie profiler".
 
@@ -40,7 +44,7 @@ esp-idf/profiler.py --input esp-idf/build-profile/profile.log
 `benchmark.py` builds the firmware with `CONFIG_NESTALGIE_BENCHMARK` in `build-benchmark/`, flashes it, and prints the average and worst cycles per frame and the number of frames over the 60 FPS budget. A run takes a few minutes.
 
 ```sh
-esp-idf/benchmark.py --rom ../roms/smb.nes
+esp-idf/benchmark.py
 ```
 
-`--rom` is needed on the first run only. `src/Benchmark.zig` defines the scenarios, which need the Super Mario Bros. ROM of `docs/output-checksum.md`. The benchmark uses neither the LCD nor I2S, so the cycles exclude the LCD driver and audio output. The script regenerates `build-benchmark/sdkconfig` from `sdkconfig.defaults` and `sdkconfig.benchmark` on every build. Put configuration changes to measure in one of those files.
+`src/Benchmark.zig` defines the scenarios, which need the Super Mario Bros. ROM of `docs/output-checksum.md` as the first file of the SD card. The benchmark uses neither the LCD nor I2S, so the cycles exclude the LCD driver and audio output. The script regenerates `build-benchmark/sdkconfig` from `sdkconfig.defaults` and `sdkconfig.benchmark` on every build. Put configuration changes to measure in one of those files.

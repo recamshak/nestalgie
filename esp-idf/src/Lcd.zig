@@ -4,6 +4,7 @@ const std = @import("std");
 const idf = @import("idf.zig");
 const c = idf.c;
 const band_buffers = @import("band_buffers.zig");
+const spi_bus = @import("spi_bus.zig");
 
 const Lcd = @This();
 
@@ -11,7 +12,9 @@ const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
 
 const panel_width = 320;
 const picture_x = (panel_width - band_buffers.width) / 2;
-const spi_host = c.SPI2_HOST;
+
+/// The largest transfer the SPI bus must accept.
+pub const max_transfer_bytes = @sizeOf(Bands.Buffer);
 
 panel: c.esp_lcd_panel_handle_t,
 bands: Bands,
@@ -22,17 +25,8 @@ var transfers_queued: u32 = 0;
 var transfers_completed: std.atomic.Value(u32) = .init(0);
 
 /// Sets up the panel, clears the columns beside the picture and allocates the band buffers.
+/// `spi_bus.init` must run first.
 pub fn init() idf.Error!Lcd {
-    const bus_config: c.spi_bus_config_t = .{
-        .unnamed_0 = .{ .mosi_io_num = c.CONFIG_NESTALGIE_LCD_PIN_MOSI },
-        .unnamed_1 = .{ .miso_io_num = -1 },
-        .sclk_io_num = c.CONFIG_NESTALGIE_LCD_PIN_SCLK,
-        .unnamed_2 = .{ .quadwp_io_num = -1 },
-        .unnamed_3 = .{ .quadhd_io_num = -1 },
-        .max_transfer_sz = @sizeOf(Bands.Buffer),
-    };
-    try idf.check(c.spi_bus_initialize(spi_host, &bus_config, c.SPI_DMA_CH_AUTO));
-
     const io_config: idf.LcdPanelIoSpiConfig = .{
         .cs_gpio_num = c.CONFIG_NESTALGIE_LCD_PIN_CS,
         .dc_gpio_num = c.CONFIG_NESTALGIE_LCD_PIN_DC,
@@ -44,7 +38,7 @@ pub fn init() idf.Error!Lcd {
         .lcd_param_bits = 8,
     };
     var io: c.esp_lcd_panel_io_handle_t = null;
-    try idf.check(c.esp_lcd_new_panel_io_spi(spi_host, @ptrCast(&io_config), &io));
+    try idf.check(c.esp_lcd_new_panel_io_spi(spi_bus.host, @ptrCast(&io_config), &io));
 
     const panel_config: idf.LcdPanelDevConfig = .{
         .reset_gpio_num = c.CONFIG_NESTALGIE_LCD_PIN_RST,
@@ -66,7 +60,7 @@ pub fn init() idf.Error!Lcd {
 }
 
 fn allocateBandBuffer() idf.Error!*Bands.Buffer {
-    const memory = c.spi_bus_dma_memory_alloc(spi_host, @sizeOf(Bands.Buffer), 0) orelse return error.NoMem;
+    const memory = c.spi_bus_dma_memory_alloc(spi_bus.host, @sizeOf(Bands.Buffer), 0) orelse return error.NoMem;
     return @ptrCast(@alignCast(memory));
 }
 
