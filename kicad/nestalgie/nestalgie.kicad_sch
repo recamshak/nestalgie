@@ -1995,17 +1995,6 @@
 		)
 		(uuid "d2c1f1d4-2db8-498b-b7e5-efa890b5cae5")
 	)
-	(text "Place R1 and R2 at the XIAO pins."
-		(exclude_from_sim no)
-		(at 101.6 45.72 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left top)
-		)
-		(uuid "dcabd06c-9193-474b-b35e-c624576d6a4b")
-	)
 	(text "Place C1 and C2 at the LCD header."
 		(exclude_from_sim no)
 		(at 226.06 91.44 0)
@@ -2063,16 +2052,6 @@
 			(type default)
 		)
 		(uuid "1d36d551-3420-4e97-b1df-5f3be108e229")
-	)
-	(wire
-		(pts
-			(xy 111.76 58.42) (xy 127 58.42)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "1ef83e33-2eb6-4f2e-b9d1-ab28c67a5ac4")
 	)
 	(wire
 		(pts
@@ -2136,16 +2115,6 @@
 	)
 	(wire
 		(pts
-			(xy 111.76 63.5) (xy 127 63.5)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "4f381a02-2a83-42d3-bcb1-7d27c3efbb11")
-	)
-	(wire
-		(pts
 			(xy 187.96 81.28) (xy 170.18 81.28)
 		)
 		(stroke
@@ -2203,16 +2172,6 @@
 			(type default)
 		)
 		(uuid "7607cda2-8d9c-4c77-8b48-70c45c9b134e")
-	)
-	(wire
-		(pts
-			(xy 101.6 63.5) (xy 104.14 63.5)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "798e8442-90c1-423f-8f15-f9880078af76")
 	)
 	(wire
 		(pts
@@ -2276,6 +2235,16 @@
 	)
 	(wire
 		(pts
+			(xy 101.6 63.5) (xy 119.38 63.5)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "b152075e-1800-46ab-b1ac-46795595c069")
+	)
+	(wire
+		(pts
 			(xy 66.04 71.12) (xy 48.26 71.12)
 		)
 		(stroke
@@ -2336,6 +2305,16 @@
 	)
 	(wire
 		(pts
+			(xy 101.6 58.42) (xy 119.38 58.42)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "c970464d-c4c4-4e92-8dfd-b124e237fab0")
+	)
+	(wire
+		(pts
 			(xy 147.32 99.06) (xy 147.32 111.76)
 		)
 		(stroke
@@ -2384,16 +2363,6 @@
 		)
 		(uuid "f07f8b5d-a164-47e1-8ab3-86858288673f")
 	)
-	(wire
-		(pts
-			(xy 101.6 58.42) (xy 104.14 58.42)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "f76ed7f4-9af1-492d-a9bb-29163866869d")
-	)
 	(label "SPI_MOSI"
 		(at 170.18 63.5 0)
 		(effects
@@ -2413,16 +2382,6 @@
 			(justify left bottom)
 		)
 		(uuid "256bc590-47ee-4ba7-ab1f-b02cb24bda53")
-	)
-	(label "SPI_SCLK"
-		(at 127 58.42 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "36e1b5fe-40a2-4a2a-902a-c0f6edd44a85")
 	)
 	(label "SPI_MOSI"
 		(at 170.18 96.52 0)
@@ -2463,16 +2422,6 @@
 			(justify left bottom)
 		)
 		(uuid "46b2a82d-f282-42c9-a13a-909aacadc5a1")
-	)
-	(label "SPI_MOSI"
-		(at 127 63.5 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "46e3d374-5e38-43a1-aeca-29ecfa3c08ca")
 	)
 	(label "LCD_CS"
 		(at 170.18 58.42 0)
@@ -2644,6 +2593,16 @@
 		)
 		(uuid "c5cb9fc7-9587-43f6-a0d0-78ac73acca0f")
 	)
+	(label "SPI_MOSI"
+		(at 119.38 63.5 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "c9c4a4ac-8ad9-4f40-998f-7e00c51e0dea")
+	)
 	(label "SPI_SCLK"
 		(at 170.18 78.74 0)
 		(effects
@@ -2653,6 +2612,16 @@
 			(justify left bottom)
 		)
 		(uuid "d1268339-3c49-4424-899a-544c37f0dddf")
+	)
+	(label "SPI_SCLK"
+		(at 119.38 58.42 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "d3041233-15dc-49be-9c01-2e179d17a470")
 	)
 	(label "LCD_CS"
 		(at 137.16 111.76 90)
@@ -3699,85 +3668,6 @@
 		)
 	)
 	(symbol
-		(lib_id "Device:R")
-		(at 107.95 63.5 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "60632dba-1ade-48fc-95d5-545f86856d89")
-		(property "Reference" "R2"
-			(at 106.68 66.04 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "33"
-			(at 110.49 66.04 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0805_2012Metric"
-			(at 107.95 63.5 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 107.95 63.5 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Resistor"
-			(at 107.95 63.5 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "007d5479-f77e-4f0e-956a-421a59d9e180")
-		)
-		(pin "2"
-			(uuid "42d20e0f-579c-48b6-85ce-53e8a820cabf")
-		)
-		(instances
-			(project "nestalgie"
-				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
-					(reference "R2")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "nestalgie:LCD_Touch_SD_Module")
 		(at 203.2 76.2 0)
 		(unit 1)
@@ -4315,85 +4205,6 @@
 			(project "nestalgie"
 				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
 					(reference "#PWR13")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
-		(lib_id "Device:R")
-		(at 107.95 58.42 90)
-		(unit 1)
-		(body_style 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(in_pos_files yes)
-		(dnp no)
-		(uuid "90c0ea5e-a20c-4a1a-94e8-e1be3cbe6922")
-		(property "Reference" "R1"
-			(at 106.68 55.88 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Value" "33"
-			(at 110.49 55.88 90)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Footprint" "Resistor_SMD:R_0805_2012Metric"
-			(at 107.95 58.42 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Datasheet" ""
-			(at 107.95 58.42 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "Description" "Resistor"
-			(at 107.95 58.42 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(pin "1"
-			(uuid "4ec165f0-6da6-40c5-91af-d6e4137778e5")
-		)
-		(pin "2"
-			(uuid "c7342133-0ea4-4fcc-b1fd-54633b2f1af5")
-		)
-		(instances
-			(project "nestalgie"
-				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
-					(reference "R1")
 					(unit 1)
 				)
 			)
