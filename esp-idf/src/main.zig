@@ -19,8 +19,6 @@ pub const panic = std.debug.FullPanic(idf.abort);
 var frontend: Frontend = undefined;
 var main_loop: nestalgie.MainLoop(Frontend) = undefined;
 
-const opens_menu_at_boot = @hasDecl(idf.c, "CONFIG_NESTALGIE_MENU_AT_BOOT");
-
 /// Above the event task of esp_hid, which gets the initial priority of the main task and is not pinned to core 1.
 const emulator_priority = 2;
 
@@ -41,9 +39,9 @@ export fn app_main() void {
         .sample_rate = frontend.audio.sample_rate,
         .buffer = &frontend.audio.buffer,
     });
-    if (opens_menu_at_boot) main_loop.openMenu() else startFirstGame();
+    main_loop.openMenu();
     if (Profiler.enabled) Profiler.start() catch |err| std.debug.panic("cannot start the profiler: {t}", .{err});
-    Pad.start() catch |err| std.log.err("cannot start Bluetooth, playing without a pad: {t}", .{err});
+    Pad.start() catch |err| std.log.err("cannot start Bluetooth, so no game can be started from the menu: {t}", .{err});
     idf.c.vTaskPrioritySet(null, emulator_priority);
     std.log.info("{d} bytes of internal heap free, {d} in the largest block", .{
         idf.c.heap_caps_get_free_size(idf.c.MALLOC_CAP_INTERNAL),
@@ -53,26 +51,11 @@ export fn app_main() void {
     main_loop.run();
 }
 
-/// Retries instead of panicking, because a restart turns the backlight off.
-fn startFirstGame() void {
-    while (true) {
-        return tryStartFirstGame() catch |err| {
-            waitBeforeRetry(err);
-            continue;
-        };
-    }
-}
-
-fn tryStartFirstGame() !void {
-    const path = try SdCard.firstFile(psram.allocator);
-    defer psram.allocator.free(path);
-    try main_loop.startGame(path);
-}
-
 fn waitForFirstRom() []const u8 {
     while (true) {
         return readFirstRom() catch |err| {
-            waitBeforeRetry(err);
+            std.log.err("cannot read the first file of the SD card: {t}", .{err});
+            idf.c.vTaskDelay(sd_card_retry_ticks);
             continue;
         };
     }
@@ -82,9 +65,4 @@ fn readFirstRom() ![]const u8 {
     const path = try SdCard.firstFile(psram.allocator);
     defer psram.allocator.free(path);
     return SdCard.readFile(path, psram.allocator);
-}
-
-fn waitBeforeRetry(err: anyerror) void {
-    std.log.err("cannot start the first file of the SD card: {t}", .{err});
-    idf.c.vTaskDelay(sd_card_retry_ticks);
 }

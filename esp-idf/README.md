@@ -13,7 +13,7 @@ idf.py -C esp-idf build flash monitor
 
 `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the menu at boot under "Nestalgie game menu", the touch CS pin, orientation and swipe sensitivities under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock, the band height and the first and last visible lines under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin, orientation and swipe sensitivities under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock, the band height and the first and last visible lines under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
 An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings. Such a file keeps its pins and its console until it is updated. The wiring below needs "ST7789 RST GPIO" set to -1 and "Channel for console output" set to "USB Serial/JTAG Controller".
 
@@ -63,28 +63,17 @@ The pad reconnects on its own after the board restarts, and when Home turns the 
 | Plus | Start |
 | D-pad, left stick | D-pad |
 
-The left stick is ignored while the D-pad is pressed. Minus and Plus together open the menu and resume the game. **Do not hold Minus and Plus for 5 seconds. This changes the dead zone setting of the pad.**
+The left stick is ignored while the D-pad is pressed. Minus and Plus together open the menu in the root folder of the SD card and resume the game. **Do not hold Minus and Plus for 5 seconds. This changes the dead zone setting of the pad.**
 
 Losing the pad during a game opens the menu. It takes the firmware about 4 seconds to notice that the pad was turned off or is out of range.
 
-`components/ble_pad` finds, pairs and connects the pad, and `src/pad_model.zig` decodes its reports. Without `CONFIG_BT_ENABLED`, the firmware builds without Bluetooth and never has a controller.
+`components/ble_pad` finds, pairs and connects the pad, and `src/pad_model.zig` decodes its reports. Without `CONFIG_BT_ENABLED`, the firmware builds without Bluetooth and no game can be started from the menu.
 
 ## Game
 
-The SD card needs a FAT32 volume in its first partition. The firmware starts the first file of the root folder in directory order, which is usually the order in which the files were copied. While no game can be started from the card, the firmware logs the error on the console and tries again every second, so a card can be inserted at any time.
+The SD card needs a FAT32 volume in its first partition. The firmware opens a menu with the folders and games of the card when it starts, and the pad starts a game from it. The D-pad moves the selection, A opens a folder or starts a game, and B goes back to the parent folder. Without a connected pad, the menu shows `No controller connected`. A missing or unreadable card shows an error in the menu, and pressing A reads the card again.
 
 `src/SdCard.zig` mounts the card only while it lists a folder or reads a file, and once at boot before the LCD uses the shared bus. ROMs and file names are held in PSRAM.
-
-### Menu
-
-Minus and Plus on the pad open the menu during a game. "Open the game menu at boot" under "Nestalgie game menu" opens it instead of starting the first file. The starting folder of the menu is the root of the SD card. A separate build directory leaves `build/` and `sdkconfig` untouched. In `esp-idf`:
-
-```sh
-idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig menuconfig
-idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig build flash monitor
-```
-
-A missing or unreadable card shows an error in the menu, and A reads the card again.
 
 File names are read as UTF-8. An existing `sdkconfig` needs "API character encoding" under "Component config", "FAT Filesystem support" set to "API uses UTF-8 encoding". Without it, files with characters outside code page 437 in their name are listed by their 8.3 name.
 
@@ -96,9 +85,12 @@ File names are read as UTF-8. An existing `sdkconfig` needs "API character encod
 
 `profiler.py` builds the firmware with `CONFIG_NESTALGIE_PROFILER` in `build-profile/`, flashes it, captures the console for the given duration and prints where CPU0 spends its time. `sdkconfig.profile` layers the profiler over `sdkconfig.defaults`, and `build-profile/sdkconfig` holds the result, so `build/` and `sdkconfig` stay untouched.
 
+The firmware starts in the menu, and a game must be started with the pad before it can be profiled. The first command below flashes the firmware and captures the menu. Start a game, then capture it with `--no-flash`, which leaves the game running.
+
 ```sh
-esp-idf/profiler.py 30s
-esp-idf/profiler.py 30s --folded /tmp/nestalgie.folded
+esp-idf/profiler.py 5s
+esp-idf/profiler.py 30s --no-flash
+esp-idf/profiler.py 30s --no-flash --folded /tmp/nestalgie.folded
 esp-idf/profiler.py --input esp-idf/build-profile/profile.log
 ```
 
@@ -114,4 +106,4 @@ The script symbolizes addresses with the ELF and toolchain recorded in `build-pr
 esp-idf/benchmark.py
 ```
 
-`src/Benchmark.zig` defines the scenarios, which need the Super Mario Bros. ROM of `docs/output-checksum.md` as the first file of the SD card. The benchmark uses neither the LCD nor I2S, so the cycles exclude the LCD driver and audio output. The script regenerates `build-benchmark/sdkconfig` from `sdkconfig.defaults` and `sdkconfig.benchmark` on every build. Put configuration changes to measure in one of those files.
+`src/Benchmark.zig` defines the scenarios, which need the Super Mario Bros. ROM of `docs/output-checksum.md` as the first file of the root folder of the SD card. The first file in directory order is usually the one that was copied first. The benchmark uses neither the LCD nor I2S, so the cycles exclude the LCD driver and audio output. The script regenerates `build-benchmark/sdkconfig` from `sdkconfig.defaults` and `sdkconfig.benchmark` on every build. Put configuration changes to measure in one of those files.
