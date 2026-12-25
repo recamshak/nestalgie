@@ -34,7 +34,7 @@ The XPT2046 touch controller of the module shares the SPI bus:
 
 ## Touch
 
-Dragging a finger right brightens the picture and dragging left dims it. By default, a drag across half the screen covers the full range. "Swipe sensitivity in percent" under "Nestalgie touch" changes that distance. A vertical drag has no effect.
+Dragging a finger right brightens the picture and dragging left dims it. Dragging up raises the volume and dragging down lowers it to silence. A drag changes only one of the two until the finger lifts. By default, a drag across half the screen covers the full range. "Swipe sensitivity in percent" under "Nestalgie touch" changes that distance.
 
 "Swap X and Y", "Mirror X" and "Mirror Y" under "Nestalgie touch" adapt the touch orientation to the module:
 

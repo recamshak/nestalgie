@@ -20,7 +20,6 @@ channel: c.i2s_chan_handle_t,
 sample_rate: u32,
 /// The buffer the core fills.
 buffer: Buffer = undefined,
-/// Applies from the next `play`, so it can change while the game runs.
 volume: Volume,
 underruns_reported: u32 = 0,
 buffers_played: u32 = 0,

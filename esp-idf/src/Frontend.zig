@@ -1,5 +1,5 @@
-//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, dims the backlight by touch and logs the
-//! emulation speed.
+//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies the touch controls and logs
+//! the emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -10,9 +10,8 @@ const Lcd = @import("Lcd.zig");
 const Level = @import("Level.zig");
 const Profiler = @import("Profiler.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
-const Swipe = @import("Swipe.zig");
 const Touch = @import("Touch.zig");
-const Volume = @import("Volume.zig");
+const TouchControls = @import("TouchControls.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -24,20 +23,19 @@ palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
 audio: Audio,
 touch: Touch,
-swipe: Swipe = .{},
-brightness: Level,
+controls: TouchControls,
 skip_policy: SkipPolicy = .{},
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
 
 /// `brightness` is the level that the backlight already has.
-pub fn init(brightness: Level, volume: Volume) idf.Error!Self {
+pub fn init(brightness: Level, volume: Level) idf.Error!Self {
     return .{
         .lcd = try .init(),
-        .audio = try .init(volume),
+        .audio = try .init(.init(volume.percent())),
         .touch = try .init(),
-        .brightness = brightness,
+        .controls = .{ .brightness = brightness, .volume = volume, .sensitivity = swipe_sensitivity },
         .last_log_us = idf.c.esp_timer_get_time(),
     };
 }
@@ -82,13 +80,10 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
 
 /// Runs between two frames, so the touch transfer follows the last LCD band on the bus.
 fn applyTouch(self: *Self) idf.Error!void {
-    const drag = self.swipe.update(try self.touch.poll()) orelse return;
-    switch (drag) {
-        .horizontal => |distance| {
-            self.brightness.move(distance * swipe_sensitivity);
-            try Backlight.setBrightness(self.brightness.percent());
-        },
-        .vertical => {},
+    const adjusted_setting = self.controls.update(try self.touch.poll()) orelse return;
+    switch (adjusted_setting) {
+        .brightness => try Backlight.setBrightness(self.controls.brightness.percent()),
+        .volume => self.audio.volume.set(self.controls.volume.percent()),
     }
 }
 

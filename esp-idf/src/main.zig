@@ -7,7 +7,6 @@ const Frontend = @import("Frontend.zig");
 const Lcd = @import("Lcd.zig");
 const Profiler = @import("Profiler.zig");
 const SdCard = @import("SdCard.zig");
-const Volume = @import("Volume.zig");
 const spi_bus = @import("spi_bus.zig");
 
 pub const std_options: std.Options = .{ .logFn = idf.log, .log_level = idf.log_level };
