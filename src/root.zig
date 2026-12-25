@@ -6,6 +6,7 @@ pub const APU = @import("./apu.zig").APU;
 pub const AudioOutput = @import("./apu.zig").AudioOutput;
 pub const LoopControl = @import("./frontend.zig").LoopControl;
 pub const FrameVideo = @import("./frontend.zig").FrameVideo;
+pub const ScanlineRange = @import("./frontend.zig").ScanlineRange;
 pub const FolderListing = @import("./frontend.zig").FolderListing;
 pub const MainLoop = @import("./main_loop.zig").MainLoop;
 pub const Nes = @import("./nes.zig");

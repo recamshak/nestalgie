@@ -3,6 +3,7 @@
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
+const Lcd = @import("Lcd.zig");
 const rgb565 = @import("rgb565.zig");
 const c = idf.c;
 
@@ -43,6 +44,8 @@ const FrameCosts = struct {
 };
 
 const HeadlessFrontend = struct {
+    pub const visible_scanline_range = Lcd.visible_scanline_range;
+
     palette: [64]u16 = rgb565.palette,
     scanline: [256]u16 = undefined,
     audio_buffer: [c.CONFIG_NESTALGIE_AUDIO_BUFFER_SAMPLES]i16 = undefined,

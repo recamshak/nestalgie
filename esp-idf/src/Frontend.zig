@@ -19,6 +19,8 @@ const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
 
+pub const visible_scanline_range = Lcd.visible_scanline_range;
+
 const fps_log_interval_us = std.time.us_per_s;
 const brightness_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_BRIGHTNESS_SENSITIVITY_PERCENT) / 100;
 const volume_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_VOLUME_SENSITIVITY_PERCENT) / 100;

@@ -1,6 +1,7 @@
 //! ST7789 SPI panel in landscape, 320×240, with the 256-pixel picture centered horizontally.
 //! The PPU writes scanlines straight into the DMA band buffers that the panel is fed from.
 const std = @import("std");
+const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
 const c = idf.c;
 const band_buffers = @import("band_buffers.zig");
@@ -8,7 +9,13 @@ const spi_bus = @import("spi_bus.zig");
 
 const Lcd = @This();
 
-const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
+/// The rows of the panel outside this range stay black.
+pub const visible_scanline_range: nestalgie.ScanlineRange = .{
+    .first = c.CONFIG_NESTALGIE_LCD_FIRST_LINE,
+    .last = c.CONFIG_NESTALGIE_LCD_LAST_LINE,
+};
+
+const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT, visible_scanline_range);
 
 const panel_width = 320;
 const picture_x = (panel_width - band_buffers.width) / 2;
@@ -72,7 +79,7 @@ fn allocateBandBuffer() idf.Error!*Bands.Buffer {
     return @ptrCast(@alignCast(memory));
 }
 
-/// Sends black from `scratch` to the whole panel. The picture never covers the columns beside it, and the rest
+/// Sends black from `scratch` to the whole panel. The picture never covers the columns beside it or the hidden rows, and the rest
 /// would show noise until the first frame, which can take long without an SD card.
 fn clear(self: Lcd, scratch: *Bands.Buffer) idf.Error!void {
     const black: []u16 = std.mem.bytesAsSlice(u16, std.mem.asBytes(scratch));

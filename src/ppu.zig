@@ -113,8 +113,9 @@ pub fn PPU(
     return struct {
         const Self = @This();
         const Color: type = frontend_contract.Color(Frontend);
+        const visible_scanline_range = frontend_contract.visibleScanlineRange(Frontend);
 
-        /// Scanline memory on a drawn frame. A skipped frame has none.
+        /// Scanline memory on a drawn scanline. A skipped one has none.
         fn Pixels(comptime video: FrameVideo) type {
             return switch (video) {
                 .draw => *[256]Color,
@@ -210,7 +211,7 @@ pub fn PPU(
         }
 
         /// Writes every pixel because frontend scanline memory starts undefined and is never read back.
-        /// On a skipped frame it only computes `background_opacity`.
+        /// On a skipped scanline it only computes `background_opacity`.
         /// Inlined into `Nes.runScanline`, the tile loop runs out of registers on Xtensa.
         noinline fn drawBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
             const memory = self.bus.ppuMemory();
@@ -341,7 +342,7 @@ pub fn PPU(
         }
 
         /// Must run after the background of the scanline is drawn, since priority and sprite 0 hit
-        /// depend on `background_opacity`. On a skipped frame it only checks sprite 0 hit.
+        /// depend on `background_opacity`. On a skipped scanline it only checks sprite 0 hit.
         /// Returns the X position of the first sprite 0 hit.
         fn drawSprites(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) ?u8 {
             var sprite_0_hit_x: ?u8 = null;
@@ -383,14 +384,14 @@ pub fn PPU(
             return self.sprites_count > 0 and self.sprites[0].is_sprite_0;
         }
 
-        /// Draws visible scanline `y`, or on a skipped frame computes only what the CPU can observe.
+        /// Draws scanline `y`, or on a skipped scanline computes only what the CPU can observe.
         /// Returns the X position of the first sprite 0 hit.
         fn renderScanline(self: *Self, comptime video: FrameVideo, y: u8) ?u8 {
             var sprite_0_hit_x: ?u8 = null;
             const pixels: Pixels(video) = if (video == .draw) self.frontend.beginScanline(y) else {};
             if (self.renderingEnabled()) {
                 self.evaluateSprites();
-                // On a skipped frame only sprite 0 hit needs the background, so a scanline without sprite 0 skips it.
+                // On a skipped scanline only sprite 0 hit needs the background, so one without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
                 // mapper does not watch the fetched addresses, which holds for NROM and UxROM but not for MMC2.
                 // MMC3 watches them, but the `scanline_counter` event stands in for that.
@@ -508,7 +509,7 @@ pub fn PPU(
         }
 
         /// Applies the next PPU event and returns the step up to the one after it.
-        /// With `video == .skip` visible scanlines write no pixels and request no scanline memory,
+        /// With `video == .skip`, or outside `visible_scanline_range`, scanlines write no pixels and request no scanline memory,
         /// but every CPU-visible effect (status flags, NMI, scroll registers) is the same.
         pub fn progress(self: *Self, video: FrameVideo) Step {
             switch (self.next_event) {
@@ -558,7 +559,8 @@ pub fn PPU(
                 // visible scanlines
                 0...239 => {
                     const y: u8 = @intCast(self.scanline);
-                    const sprite_0_hit_x = switch (video) {
+                    const scanline_video: FrameVideo = if (visible_scanline_range.contains(y)) video else .skip;
+                    const sprite_0_hit_x = switch (scanline_video) {
                         inline else => |v| self.renderScanline(v, y),
                     };
                     if (self.status.sprite_0_hit == 0) {
@@ -1150,6 +1152,43 @@ test "a skipped frame writes no pixels and requests no scanline memory" {
     system.setSprite(0, 84, 35, .{});
 
     _ = system.runFrame(.skip);
+}
+
+/// Fails the test if the PPU asks it for a hidden scanline.
+const CroppedFrontend = struct {
+    pub const visible_scanline_range: frontend_contract.ScanlineRange = .{ .first = 24, .last = 86 };
+
+    palette: [64]u8 = std.simd.iota(u8, 64),
+    frame: [visible_scanlines][256]u8 = @splat(@splat(0)),
+
+    pub fn beginScanline(self: *CroppedFrontend, y: u8) *[256]u8 {
+        if (!visible_scanline_range.contains(y)) std.debug.panic("hidden scanline {d} was requested", .{y});
+        return &self.frame[y];
+    }
+
+    pub fn endScanline(_: *CroppedFrontend, y: u8) void {
+        if (!visible_scanline_range.contains(y)) std.debug.panic("hidden scanline {d} was ended", .{y});
+    }
+};
+
+test "hidden scanlines are not drawn and the visible ones keep their position" {
+    var full: FramebufferSystem = undefined;
+    renderBusyScene(&full);
+    var cropped: TestSystem(CroppedFrontend) = undefined;
+    renderBusyScene(&cropped);
+
+    const first = CroppedFrontend.visible_scanline_range.first;
+    const end = CroppedFrontend.visible_scanline_range.last + 1;
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(full.frontend.frame[first..end]), std.mem.sliceAsBytes(cropped.frontend.frame[first..end]));
+}
+
+test "sprite 0 hit is set on a hidden scanline" {
+    var system: TestSystem(CroppedFrontend) = undefined;
+    system.init();
+    system.fillBackgroundTiles(10, 1, 1, 1);
+    system.setSprite(0, 80, 7, .{});
+
+    try std.testing.expectEqual(@as(?u16, 8), system.renderFrame());
 }
 
 test "sprite 0 hit is set on the same scanline whether the frame is drawn or skipped" {

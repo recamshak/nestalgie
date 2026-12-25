@@ -4,7 +4,7 @@
 //! - `beginScanline(*Frontend, y: u8) *[256]Color` returns the memory the PPU draws visible scanline `y` into.
 //!   The PPU writes all 256 pixels and never reads them back.
 //! - `endScanline(*Frontend, y: u8) void` runs once scanline `y` is fully written.
-//!   Every visible scanline of a drawn frame, 0 to 239, gets one `beginScanline` and one `endScanline` in order.
+//!   Every scanline of a drawn frame in `visible_scanline_range` gets one `beginScanline` and one `endScanline` in order.
 //! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
 //!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`
 //!   or `MainLoop.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
@@ -15,6 +15,9 @@
 //!   A skipped frame gets no `beginScanline`, `endScanline` or `presentFrame`, but its audio and
 //!   everything the game can observe are the same as a drawn frame.
 //! - `presentFrame(*Frontend) void` runs after each drawn frame of the main loop.
+//!
+//! A frontend can declare `pub const visible_scanline_range: ScanlineRange` to hide the scanlines outside it. They cost
+//! as little as those of a skipped frame. All scanlines are visible by default.
 //!
 //! A frontend passed to `MainLoop` also provides two file operations:
 //!
@@ -33,6 +36,20 @@ pub const LoopControl = enum { keep_running, stop };
 
 /// Whether a frame writes pixels into frontend memory.
 pub const FrameVideo = enum { draw, skip };
+
+/// Scanlines `first` to `last` of the picture, both included.
+pub const ScanlineRange = struct {
+    first: u8 = 0,
+    last: u8 = 239,
+
+    pub fn contains(self: ScanlineRange, y: u8) bool {
+        return y >= self.first and y <= self.last;
+    }
+};
+
+pub fn visibleScanlineRange(comptime Frontend: type) ScanlineRange {
+    return if (@hasDecl(Frontend, "visible_scanline_range")) Frontend.visible_scanline_range else .{};
+}
 
 /// Names of the files and subfolders of a folder, filled by `Frontend.listFolder`.
 /// Every name is its own allocation. `std.heap.ArenaAllocator` updates its memory with atomic instructions, which the
@@ -113,6 +130,11 @@ pub fn assertValid(comptime Frontend: type) void {
     expectFn(Frontend, "pollInput", fn (*Frontend) LoopControl, "fn pollInput(*Frontend) LoopControl");
     expectFn(Frontend, "drawNextFrame", fn (*Frontend) bool, "fn drawNextFrame(*Frontend) bool");
     expectFn(Frontend, "presentFrame", fn (*Frontend) void, "fn presentFrame(*Frontend) void");
+
+    const visible = visibleScanlineRange(Frontend);
+    if (visible.first > visible.last or visible.last > 239) {
+        @compileError(@typeName(Frontend) ++ ".visible_scanline_range must be a non-empty range within 0 to 239");
+    }
 
     if (!@hasField(Frontend, "palette")) missing(Frontend, "palette: [64]Color");
     if (@FieldType(Frontend, "palette") != [64]C) {

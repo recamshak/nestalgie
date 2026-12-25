@@ -75,10 +75,25 @@ menu "Nestalgie LCD"
     config NESTALGIE_LCD_BAND_HEIGHT
         int "Scanlines per LCD transfer"
         range 1 240
-        default 30
+        default 28
         help
             Each of the two DMA band buffers holds this many 256-pixel scanlines.
-            The last band of a frame is shorter when the height does not divide 240.
+            The last band of a frame is shorter when the height does not divide the number of visible lines.
+
+    config NESTALGIE_LCD_FIRST_LINE
+        int "First visible line"
+        range 0 239
+        default 8
+        help
+            Lines of the 240-line picture above this one stay black and are not drawn, which saves CPU
+            time. The visible lines keep their position. NTSC televisions typically show lines 8 to 231.
+
+    config NESTALGIE_LCD_LAST_LINE
+        int "Last visible line"
+        range NESTALGIE_LCD_FIRST_LINE 239
+        default 231
+        help
+            Lines of the 240-line picture below this one stay black and are not drawn. 239 is the bottom line.
 
 endmenu
 

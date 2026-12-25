@@ -3,7 +3,8 @@
 const std = @import("std");
 const Controller = @import("./controller.zig");
 const font = @import("./font.zig");
-const FolderListing = @import("./frontend.zig").FolderListing;
+const frontend_contract = @import("./frontend.zig");
+const FolderListing = frontend_contract.FolderListing;
 
 const Menu = @This();
 
@@ -247,10 +248,11 @@ fn hints(self: *const Menu) []const u8 {
     };
 }
 
-/// Draws one frame through the scanline functions of `frontend`.
+/// Draws the visible scanlines of one frame through the scanline functions of `frontend`.
 pub fn draw(self: *const Menu, frontend: anytype) void {
+    const visible = frontend_contract.visibleScanlineRange(@TypeOf(frontend.*));
     const background = frontend.palette[black];
-    for (0..margin) |y| drawBlankScanline(frontend, y);
+    for (0..margin) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
     for (0..line_count) |index| {
         const content = self.line(index);
         const chars = printable(content.text, content.suffix);
@@ -260,6 +262,7 @@ pub fn draw(self: *const Menu, frontend: anytype) void {
             .{ background, frontend.palette[white] };
         for (0..font.glyph_size) |glyph_row| {
             const y: u8 = @intCast(margin + index * font.glyph_size + glyph_row);
+            if (!visible.contains(y)) continue;
             const pixels = frontend.beginScanline(y);
             @memset(pixels[0..margin], background);
             for (chars, 0..) |char, column| {
@@ -273,12 +276,12 @@ pub fn draw(self: *const Menu, frontend: anytype) void {
             frontend.endScanline(y);
         }
     }
-    for (screen_height - margin..screen_height) |y| drawBlankScanline(frontend, y);
+    for (screen_height - margin..screen_height) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
 }
 
-fn drawBlankScanline(frontend: anytype, y: usize) void {
-    @memset(frontend.beginScanline(@intCast(y)), frontend.palette[black]);
-    frontend.endScanline(@intCast(y));
+fn drawBlankScanline(frontend: anytype, y: u8) void {
+    @memset(frontend.beginScanline(y), frontend.palette[black]);
+    frontend.endScanline(y);
 }
 
 /// The start of the UTF-8 `text`, then the ASCII `suffix`, padded with spaces. Every character of `text` without a
