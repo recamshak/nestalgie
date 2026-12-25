@@ -1,5 +1,5 @@
-//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies the touch controls and logs
-//! the emulation speed.
+//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies and saves the touch
+//! controls, and logs the emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -7,11 +7,13 @@ const idf = @import("idf.zig");
 const Audio = @import("Audio.zig");
 const Backlight = @import("Backlight.zig");
 const Lcd = @import("Lcd.zig");
-const Level = @import("Level.zig");
+const Levels = @import("levels.zig").Levels;
 const Profiler = @import("Profiler.zig");
+const SavePolicy = @import("SavePolicy.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
 const Touch = @import("Touch.zig");
 const TouchControls = @import("TouchControls.zig");
+const level_store = @import("level_store.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -25,23 +27,25 @@ lcd: Lcd,
 audio: Audio,
 touch: Touch,
 controls: TouchControls,
+save_policy: SavePolicy,
 skip_policy: SkipPolicy = .{},
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
 
-/// `brightness` is the level that the backlight already has.
-pub fn init(brightness: Level, volume: Level) idf.Error!Self {
+/// The backlight already has the brightness of `levels`.
+pub fn init(levels: Levels) idf.Error!Self {
     return .{
         .lcd = try .init(),
-        .audio = try .init(.init(volume.percent())),
+        .audio = try .init(.init(levels.volume_percent)),
         .touch = try .init(),
         .controls = .{
-            .brightness = brightness,
-            .volume = volume,
+            .brightness = .init(levels.brightness_percent),
+            .volume = .init(levels.volume_percent),
             .brightness_sensitivity = brightness_sensitivity,
             .volume_sensitivity = volume_sensitivity,
         },
+        .save_policy = .init(levels),
         .last_log_us = idf.c.esp_timer_get_time(),
     };
 }
@@ -81,6 +85,7 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     self.frames_since_log += 1;
     if (Profiler.enabled) Profiler.printFullBatch();
     self.applyTouch() catch |err| std.debug.panic("cannot apply the touch input: {t}", .{err});
+    self.saveSettledLevels(now_us);
     return .keep_running;
 }
 
@@ -91,6 +96,20 @@ fn applyTouch(self: *Self) idf.Error!void {
         .brightness => try Backlight.setBrightness(self.controls.brightness.percent()),
         .volume => self.audio.volume.set(self.controls.volume.percent()),
     }
+}
+
+fn saveSettledLevels(self: *Self, now_us: i64) void {
+    const levels: Levels = .{
+        .brightness_percent = self.controls.brightness.percent(),
+        .volume_percent = self.controls.volume.percent(),
+    };
+    if (!self.save_policy.update(levels, now_us)) return;
+    level_store.save(levels) catch |err| {
+        std.log.err("cannot save the brightness and the volume: {t}", .{err});
+        return;
+    };
+    self.save_policy.stored = levels;
+    std.log.info("saved brightness {d}% and volume {d}%", .{ levels.brightness_percent, levels.volume_percent });
 }
 
 pub fn drawNextFrame(self: *Self) bool {

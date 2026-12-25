@@ -36,6 +36,8 @@ The XPT2046 touch controller of the module shares the SPI bus:
 
 Dragging a finger right brightens the picture and dragging left dims it. Dragging up raises the volume and dragging down lowers it to silence. A drag changes only one of the two until the finger lifts. By default, a drag across half the screen width covers the full brightness range, and a drag across the full screen height covers the full volume range. "Brightness swipe sensitivity in percent" and "Volume swipe sensitivity in percent" under "Nestalgie touch" change these distances.
 
+The firmware saves both levels in the `nvs` partition shortly after a drag and restores them at boot. `idf.py -C esp-idf erase-flash` removes them along with the firmware.
+
 "Swap X and Y", "Mirror X" and "Mirror Y" under "Nestalgie touch" adapt the touch orientation to the module:
 
 1. Set "Maximum log verbosity" to "Debug" under "Component config", "Log", "Log Level", and leave "Default log verbosity" at "Info". The firmware then logs the raw pressure, X and Y while the screen is touched. A default verbosity of "Debug" also logs every use of the SPI bus, which makes the emulator skip frames.

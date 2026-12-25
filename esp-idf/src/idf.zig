@@ -19,6 +19,9 @@ pub const Error = error{
     InvalidMac,
     NotFinished,
     NotAllowed,
+    NvsNotFound,
+    NvsNoFreePages,
+    NvsNewVersionFound,
     Unmapped,
 };
 
@@ -39,6 +42,9 @@ pub fn check(code: c.esp_err_t) Error!void {
         c.ESP_ERR_INVALID_MAC => error.InvalidMac,
         c.ESP_ERR_NOT_FINISHED => error.NotFinished,
         c.ESP_ERR_NOT_ALLOWED => error.NotAllowed,
+        c.ESP_ERR_NVS_NOT_FOUND => error.NvsNotFound,
+        c.ESP_ERR_NVS_NO_FREE_PAGES => error.NvsNoFreePages,
+        c.ESP_ERR_NVS_NEW_VERSION_FOUND => error.NvsNewVersionFound,
         else => {
             std.log.err("{s} (0x{x})", .{ std.mem.span(c.esp_err_to_name(code)), code });
             return error.Unmapped;

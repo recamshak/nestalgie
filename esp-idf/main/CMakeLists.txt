@@ -1,4 +1,4 @@
-set(idf_requirements esp_driver_gpio esp_driver_i2s esp_driver_ledc esp_driver_sdspi esp_driver_spi esp_lcd esp_psram esp_timer fatfs)
+set(idf_requirements esp_driver_gpio esp_driver_i2s esp_driver_ledc esp_driver_sdspi esp_driver_spi esp_lcd esp_psram esp_timer fatfs nvs_flash)
 
 idf_component_register(
     SRCS "zig_cimport.c"

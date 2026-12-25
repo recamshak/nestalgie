@@ -38,6 +38,8 @@
 #include "ff.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "sdmmc_cmd.h"
 #include "xtensa_context.h"
 #include <stddef.h>
