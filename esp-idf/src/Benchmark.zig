@@ -62,7 +62,7 @@ const HeadlessFrontend = struct {
         return filled;
     }
 
-    pub fn fetchController1(self: *HeadlessFrontend) nestalgie.Controller.Status {
+    pub fn fetchController1(self: *HeadlessFrontend) ?nestalgie.Controller.Status {
         return switch (self.input) {
             .none => .{},
             .smb_script => nestalgie.smb_input_script.controller1(self.frame),

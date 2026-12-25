@@ -61,7 +61,7 @@ pub const HeadlessFrontend = struct {
         return self.fillingAudioBuffer();
     }
 
-    pub fn fetchController1(self: *HeadlessFrontend) Controller.Status {
+    pub fn fetchController1(self: *HeadlessFrontend) ?Controller.Status {
         return self.controller1;
     }
 

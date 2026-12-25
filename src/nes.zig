@@ -25,9 +25,8 @@ pub fn Nes(comptime Frontend: type) type {
         ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
         controller: Controller,
-        /// A disconnected controller 1 reads as having no button down. `MainLoop` uses this to hide the buttons
-        /// that started or resumed the game until they are released.
-        controller1_connected: bool = true,
+        /// A hidden controller 1 reads as having no button down.
+        controller1_hidden: bool = false,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
@@ -81,7 +80,7 @@ pub fn Nes(comptime Frontend: type) type {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
                     self.oam_dma_pending = true;
                 },
-                0x4016 => self.controller.latch(if (self.controller1_connected) self.frontend.fetchController1() else .{}),
+                0x4016 => self.controller.latch(self.visibleButtons()),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
@@ -91,6 +90,11 @@ pub fn Nes(comptime Frontend: type) type {
                 },
                 else => {},
             }
+        }
+
+        fn visibleButtons(self: *Self) Controller.Status {
+            if (self.controller1_hidden) return .{};
+            return self.frontend.fetchController1() orelse .{};
         }
 
         pub fn clockScanlineCounter(self: *Self) void {

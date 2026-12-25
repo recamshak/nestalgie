@@ -74,7 +74,7 @@ pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
     return filled;
 }
 
-pub fn fetchController1(_: *Self) nestalgie.Controller.Status {
+pub fn fetchController1(_: *Self) ?nestalgie.Controller.Status {
     return .{};
 }
 

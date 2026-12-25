@@ -50,7 +50,7 @@ starting_folder: Folder,
 subfolder_path: std.ArrayList(u8) = .empty,
 listing: FolderListing,
 folder_failed: bool = false,
-/// Replaces the button hints.
+/// Replaces the button hints while a controller is connected.
 error_message: ?[]const u8 = null,
 selected: usize = 0,
 first_visible: usize = 0,
@@ -209,7 +209,7 @@ const Line = struct {
     highlighted: bool = false,
 };
 
-fn line(self: *const Menu, index: usize) Line {
+fn line(self: *const Menu, index: usize, controller_connected: bool) Line {
     const count = self.entryCount();
     return switch (index) {
         title_line => .{ .text = self.title() },
@@ -226,7 +226,9 @@ fn line(self: *const Menu, index: usize) Line {
             if (row == 0 and !self.folder_failed) return .{ .text = "No .nes files in this folder" };
             return .{};
         },
-        bottom_line => .{ .text = self.error_message orelse self.hints() },
+        bottom_line => .{
+            .text = if (controller_connected) self.error_message orelse self.hints() else "No controller connected",
+        },
         else => .{},
     };
 }
@@ -249,12 +251,12 @@ fn hints(self: *const Menu) []const u8 {
 }
 
 /// Draws the visible scanlines of one frame through the scanline functions of `frontend`.
-pub fn draw(self: *const Menu, frontend: anytype) void {
+pub fn draw(self: *const Menu, frontend: anytype, controller_connected: bool) void {
     const visible = frontend_contract.visibleScanlineRange(@TypeOf(frontend.*));
     const background = frontend.palette[black];
     for (0..margin) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
     for (0..line_count) |index| {
-        const content = self.line(index);
+        const content = self.line(index, controller_connected);
         const chars = printable(content.text, content.suffix);
         const colors = if (content.highlighted)
             .{ frontend.palette[white], background }

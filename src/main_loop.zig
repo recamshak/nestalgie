@@ -24,8 +24,10 @@ pub fn MainLoop(comptime Frontend: type) type {
         audio_buffer_fill: usize = 0,
         screen: Screen = .menu,
         menu: Menu,
-        /// Hides the buttons from the menu and the game after a switch between them, until all are released.
+        /// Hides the buttons from the menu and the game after a switch between them or a disconnection of the
+        /// controller, until all are released.
         waiting_for_release: bool = true,
+        controller_connected: bool = false,
         /// Owned by `allocator`. The cartridge of `nes` points into it. Empty until a game is loaded.
         rom: []const u8 = &.{},
         cartridge_memory: Cartridge.Memory = .{},
@@ -91,7 +93,10 @@ pub fn MainLoop(comptime Frontend: type) type {
         /// Runs until the frontend stops it. `Frontend.swapAudioBuffer` paces both the menu and the game.
         pub fn run(self: *Self) void {
             while (self.frontend.pollInput() == .keep_running) {
+                const was_connected = self.controller_connected;
                 var buttons = self.fetchButtons();
+                const lost_controller = was_connected and !self.controller_connected;
+                if (lost_controller and self.screen == .game) self.openMenu();
                 if (buttons.select == 1 and buttons.start == 1) {
                     self.toggleMenu();
                     buttons = .{};
@@ -99,16 +104,21 @@ pub fn MainLoop(comptime Frontend: type) type {
                 switch (self.screen) {
                     .menu => self.runMenuFrame(buttons),
                     .game => {
-                        self.nes.controller1_connected = !self.waiting_for_release;
+                        self.nes.controller1_hidden = self.waiting_for_release;
                         self.nes.runFrontendFrame();
                     },
                 }
             }
         }
 
-        /// Returns no buttons until all of them have been released since the last switch.
+        /// Also tracks the connection of the controller. Returns no buttons during `waiting_for_release`.
         fn fetchButtons(self: *Self) Controller.Status {
-            const buttons = self.frontend.fetchController1();
+            const status = self.frontend.fetchController1();
+            self.controller_connected = status != null;
+            const buttons = status orelse {
+                self.waiting_for_release = true;
+                return .{};
+            };
             if (buttons == Controller.Status{}) self.waiting_for_release = false;
             return if (self.waiting_for_release) .{} else buttons;
         }
@@ -122,7 +132,7 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         fn runMenuFrame(self: *Self, buttons: Controller.Status) void {
             if (self.frontend.drawNextFrame()) {
-                self.menu.draw(self.frontend);
+                self.menu.draw(self.frontend, self.controller_connected);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
@@ -179,7 +189,8 @@ const TestFrontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     /// Subfolders are the folders whose path is one level deeper.
     folders: []const Folder,
-    controller1: Controller.Status = .{},
+    /// Null while no controller is connected.
+    controller1: ?Controller.Status = .{},
     frames_left: usize = 0,
     picture: [240][256]u8 = undefined,
     audio_buffers: [2][256]i16 = undefined,
@@ -204,7 +215,7 @@ const TestFrontend = struct {
         return &self.audio_buffers[self.filling_buffer_index];
     }
 
-    pub fn fetchController1(self: *TestFrontend) Controller.Status {
+    pub fn fetchController1(self: *TestFrontend) ?Controller.Status {
         return self.controller1;
     }
 
@@ -281,7 +292,7 @@ const TestSystem = struct {
         self.main_loop.deinit();
     }
 
-    fn hold(self: *TestSystem, buttons: Controller.Status, frames: usize) void {
+    fn hold(self: *TestSystem, buttons: ?Controller.Status, frames: usize) void {
         self.frontend.controller1 = buttons;
         self.frontend.frames_left = frames;
         self.main_loop.run();
@@ -572,6 +583,15 @@ test "B leaves a subfolder that cannot be read" {
 }
 
 test "Select+Start freezes the game, plays silence and resumes the game exactly where it was" {
+    try expectExactResumeAfter(select_start);
+}
+
+test "losing the controller freezes the game, plays silence and lets Select+Start resume it exactly where it was" {
+    try expectExactResumeAfter(null);
+}
+
+/// `interruption` is the controller input that opens the menu.
+fn expectExactResumeAfter(interruption: ?Controller.Status) !void {
     const rom = buildRom(0, 1, &test_harness.vblank_paced_tone);
     const files = [_]TestFrontend.File{.{ .name = "tone.nes", .contents = &rom }};
     var uninterrupted: TestSystem = undefined;
@@ -588,7 +608,7 @@ test "Select+Start freezes the game, plays silence and resumes the game exactly 
     const samples_before_pause = paused.frontend.handed_over_samples + nes.apu.audio_buffer_fill;
     const cycles_before_pause = nes.total_cpu_cycles;
 
-    paused.hold(select_start, 2);
+    paused.hold(interruption, 2);
     try std.testing.expectEqual(.menu, paused.main_loop.screen);
     paused.hold(.{}, 3);
     try std.testing.expectEqual(cycles_before_pause, nes.total_cpu_cycles);
@@ -612,6 +632,76 @@ test "Select+Start freezes the game, plays silence and resumes the game exactly 
     // Eight frames were run after the pause. The last buffer of each system may not be handed over yet.
     try std.testing.expect(compared > 7 * 44_100 / menu_frames_per_second);
     try std.testing.expectEqualSlices(i16, expected[samples_before_pause..][0..compared], actual[resumed_at..][0..compared]);
+}
+
+test "losing the controller in the menu keeps the folder, the selection and the error" {
+    const unsupported = buildRom(255, 1, &.{});
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games" },
+        .{ .path = "games/a", .files = &.{ .{ .name = "1.nes" }, .{ .name = "2.nes", .contents = &unsupported } } },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(.{ .down = 1 });
+
+    const usual_hint = "A: start  B: up  L/R: page";
+    const error_message = "Unsupported mapper";
+    for ([_][]const u8{ usual_hint, error_message }) |bottom_line| {
+        try system.expectLine(27, bottom_line);
+        system.hold(null, 2);
+        try system.expectLine(0, "a");
+        try system.expectSelected(3, "2");
+        try system.expectLine(27, "No controller connected");
+        system.hold(.{}, 1);
+        try system.expectSelected(3, "2");
+        try system.expectLine(27, bottom_line);
+        system.press(.{ .a = 1 });
+    }
+}
+
+test "buttons held while the controller reconnects do nothing in the menu until all of them are released" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "1.nes", .contents = &rom }, .{ .name = "2.nes" } });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+
+    system.hold(null, 1);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    try system.expectLine(27, "No controller connected");
+    system.hold(select_start, 2);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.hold(.{}, 1);
+    system.hold(null, 1);
+    system.hold(.{ .down = 1 }, 2);
+    system.hold(.{}, 1);
+    try system.expectSelected(2, "1");
+
+    system.press(select_start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+}
+
+test "a game started without a controller runs, accepts input once one connects and opens the menu when it is lost" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.init(&.{.{ .path = "games", .files = &.{.{ .name = "a.nes", .contents = &rom }} }});
+    defer system.deinit();
+    try system.main_loop.startGame("games/a.nes");
+
+    const ram = &system.main_loop.nes.internal_ram;
+    system.hold(null, 3);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expect(ram[1] > 0);
+
+    system.hold(.{ .a = 1 }, 2);
+    try std.testing.expectEqual(0, ram[0]);
+    system.hold(.{}, 1);
+    system.hold(.{ .a = 1 }, 1);
+    try std.testing.expectEqual(1, ram[0]);
+
+    system.hold(null, 1);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
 }
 
 test "the menu and the resumed game receive no buttons until all of them are released" {

@@ -40,7 +40,7 @@ const Frontend = struct {
         return &self.audio_buffer;
     }
 
-    pub fn fetchController1(self: *Frontend) nestalgie.Controller.Status {
+    pub fn fetchController1(self: *Frontend) ?nestalgie.Controller.Status {
         return self.controller1;
     }
 

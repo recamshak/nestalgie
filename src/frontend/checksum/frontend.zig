@@ -24,7 +24,7 @@ pub fn swapAudioBuffer(self: *Frontend, filled: []i16) []i16 {
     return filled;
 }
 
-pub fn fetchController1(self: *Frontend) nestalgie.Controller.Status {
+pub fn fetchController1(self: *Frontend) ?nestalgie.Controller.Status {
     return nestalgie.smb_input_script.controller1(self.frame);
 }
 

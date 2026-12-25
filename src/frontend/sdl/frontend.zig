@@ -73,7 +73,7 @@ pub fn readFile(self: *Self, path: []const u8, allocator: std.mem.Allocator) any
     return std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, max_file_size);
 }
 
-pub fn fetchController1(self: *Self) nestalgie.Controller.Status {
+pub fn fetchController1(self: *Self) ?nestalgie.Controller.Status {
     const keys = self.keyboard_state;
     return .{
         .a = @intFromBool(keys[c.SDL_SCANCODE_J]),

@@ -8,7 +8,8 @@
 //! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
 //!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`
 //!   or `MainLoop.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
-//! - `fetchController1(*Frontend) Controller.Status` returns the controller 1 buttons.
+//! - `fetchController1(*Frontend) ?Controller.Status` returns the controller 1 buttons, or null while no controller is
+//!   connected.
 //! - `pollInput(*Frontend) LoopControl` runs before each frame of the main loop, `Nes.run` or `MainLoop.run`.
 //! - `drawNextFrame(*Frontend) bool` runs before each frame of the main loop, after `pollInput`.
 //!   Returning false skips drawing the frame, for example when emulation falls behind the audio clock.
@@ -126,7 +127,7 @@ pub fn assertValid(comptime Frontend: type) void {
     expectFn(Frontend, "beginScanline", fn (*Frontend, u8) *[256]C, begin_scanline_signature);
     expectFn(Frontend, "endScanline", fn (*Frontend, u8) void, "fn endScanline(*Frontend, y: u8) void");
     expectFn(Frontend, "swapAudioBuffer", fn (*Frontend, []i16) []i16, "fn swapAudioBuffer(*Frontend, filled: []i16) []i16");
-    expectFn(Frontend, "fetchController1", fn (*Frontend) Controller.Status, "fn fetchController1(*Frontend) Controller.Status");
+    expectFn(Frontend, "fetchController1", fn (*Frontend) ?Controller.Status, "fn fetchController1(*Frontend) ?Controller.Status");
     expectFn(Frontend, "pollInput", fn (*Frontend) LoopControl, "fn pollInput(*Frontend) LoopControl");
     expectFn(Frontend, "drawNextFrame", fn (*Frontend) bool, "fn drawNextFrame(*Frontend) bool");
     expectFn(Frontend, "presentFrame", fn (*Frontend) void, "fn presentFrame(*Frontend) void");
