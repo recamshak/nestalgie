@@ -18,6 +18,7 @@ const rgb565 = @import("rgb565.zig");
 const Self = @This();
 
 const fps_log_interval_us = std.time.us_per_s;
+const swipe_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_SENSITIVITY_PERCENT) / 100;
 
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
@@ -84,7 +85,7 @@ fn applyTouch(self: *Self) idf.Error!void {
     const drag = self.swipe.update(try self.touch.poll()) orelse return;
     switch (drag) {
         .horizontal => |distance| {
-            self.brightness.move(distance);
+            self.brightness.move(distance * swipe_sensitivity);
             try Backlight.setBrightness(self.brightness.percent());
         },
         .vertical => {},

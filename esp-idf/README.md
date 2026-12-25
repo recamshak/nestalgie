@@ -13,7 +13,7 @@ idf.py -C esp-idf build flash monitor
 
 `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin and orientation under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin, orientation and swipe sensitivity under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
 An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings. Such a file keeps its pins and its console until it is updated. The wiring below needs "ST7789 RST GPIO" set to -1 and "Channel for console output" set to "USB Serial/JTAG Controller".
 
@@ -34,7 +34,7 @@ The XPT2046 touch controller of the module shares the SPI bus:
 
 ## Touch
 
-Dragging a finger right brightens the picture and dragging left dims it. A drag across the full screen covers the full range. A vertical drag has no effect.
+Dragging a finger right brightens the picture and dragging left dims it. By default, a drag across half the screen covers the full range. "Swipe sensitivity in percent" under "Nestalgie touch" changes that distance. A vertical drag has no effect.
 
 "Swap X and Y", "Mirror X" and "Mirror Y" under "Nestalgie touch" adapt the touch orientation to the module:
 
