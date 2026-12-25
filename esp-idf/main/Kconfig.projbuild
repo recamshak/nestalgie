@@ -1,17 +1,17 @@
 menu "Nestalgie SPI bus"
 
     config NESTALGIE_SPI_PIN_MOSI
-        int "MOSI GPIO of the LCD and the SD card"
+        int "MOSI GPIO of the LCD, the SD card and the touch controller"
         range 0 48
         default 9
 
     config NESTALGIE_SPI_PIN_MISO
-        int "MISO GPIO of the SD card"
+        int "MISO GPIO of the SD card and the touch controller"
         range 0 48
         default 8
 
     config NESTALGIE_SPI_PIN_SCLK
-        int "SCLK GPIO of the LCD and the SD card"
+        int "SCLK GPIO of the LCD, the SD card and the touch controller"
         range 0 48
         default 7
 
@@ -67,6 +67,33 @@ menu "Nestalgie LCD"
         help
             Each of the two DMA band buffers holds this many 256-pixel scanlines.
             The last band of a frame is shorter when the height does not divide 240.
+
+endmenu
+
+menu "Nestalgie touch"
+
+    config NESTALGIE_TOUCH_PIN_CS
+        int "XPT2046 CS GPIO"
+        range 0 48
+        default 43
+
+    config NESTALGIE_TOUCH_SWAP_XY
+        bool "Swap X and Y"
+        default y
+        help
+            Needed when the X axis of the touch controller runs along the short edge of the screen.
+
+    config NESTALGIE_TOUCH_MIRROR_X
+        bool "Mirror X"
+        default y
+        help
+            Reverses the horizontal direction of the screen, after X and Y are swapped.
+
+    config NESTALGIE_TOUCH_MIRROR_Y
+        bool "Mirror Y"
+        default y
+        help
+            Reverses the vertical direction of the screen, after X and Y are swapped.
 
 endmenu
 

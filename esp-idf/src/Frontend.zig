@@ -1,12 +1,17 @@
-//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A and logs the emulation speed.
+//! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, dims the backlight by touch and logs the
+//! emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
 const Audio = @import("Audio.zig");
+const Backlight = @import("Backlight.zig");
 const Lcd = @import("Lcd.zig");
+const Level = @import("Level.zig");
 const Profiler = @import("Profiler.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
+const Swipe = @import("Swipe.zig");
+const Touch = @import("Touch.zig");
 const Volume = @import("Volume.zig");
 const rgb565 = @import("rgb565.zig");
 
@@ -17,13 +22,23 @@ const fps_log_interval_us = std.time.us_per_s;
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
 audio: Audio,
+touch: Touch,
+swipe: Swipe = .{},
+brightness: Level,
 skip_policy: SkipPolicy = .{},
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
 
-pub fn init(volume: Volume) idf.Error!Self {
-    return .{ .lcd = try .init(), .audio = try .init(volume), .last_log_us = idf.c.esp_timer_get_time() };
+/// `brightness` is the level that the backlight already has.
+pub fn init(brightness: Level, volume: Volume) idf.Error!Self {
+    return .{
+        .lcd = try .init(),
+        .audio = try .init(volume),
+        .touch = try .init(),
+        .brightness = brightness,
+        .last_log_us = idf.c.esp_timer_get_time(),
+    };
 }
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u16 {
@@ -60,7 +75,20 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     }
     self.frames_since_log += 1;
     if (Profiler.enabled) Profiler.printFullBatch();
+    self.applyTouch() catch |err| std.debug.panic("cannot apply the touch input: {t}", .{err});
     return .keep_running;
+}
+
+/// Runs between two frames, so the touch transfer follows the last LCD band on the bus.
+fn applyTouch(self: *Self) idf.Error!void {
+    const drag = self.swipe.update(try self.touch.poll()) orelse return;
+    switch (drag) {
+        .horizontal => |distance| {
+            self.brightness.move(distance);
+            try Backlight.setBrightness(self.brightness.percent());
+        },
+        .vertical => {},
+    }
 }
 
 pub fn drawNextFrame(self: *Self) bool {

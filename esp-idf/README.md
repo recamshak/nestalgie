@@ -13,7 +13,7 @@ idf.py -C esp-idf build flash monitor
 
 `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD and the SD card under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin and orientation under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
 An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings. Such a file keeps its pins and its console until it is updated. The wiring below needs "ST7789 RST GPIO" set to -1 and "Channel for console output" set to "USB Serial/JTAG Controller".
 
@@ -25,6 +25,22 @@ An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkc
 - RST goes to 3V3 or EN. The firmware resets the panel with a command.
 
 The console uses the USB port of the board through USB Serial/JTAG, which leaves GPIO43 and GPIO44 to the header.
+
+The XPT2046 touch controller of the module shares the SPI bus:
+
+- T_CS goes to GPIO43, T_CLK to SCLK, T_DIN to MOSI and T_DO to MISO.
+- T_IRQ stays unconnected. The firmware reads the controller once per frame.
+- A separate SDO pin of the LCD stays unconnected. The firmware never reads from the LCD, and its output could disturb the MISO line of the SD card and the touch controller.
+
+## Touch
+
+Dragging a finger right brightens the picture and dragging left dims it. A drag across the full screen covers the full range. A vertical drag has no effect.
+
+"Swap X and Y", "Mirror X" and "Mirror Y" under "Nestalgie touch" adapt the touch orientation to the module:
+
+1. Set "Maximum log verbosity" to "Debug" under "Component config", "Log", "Log Level", and leave "Default log verbosity" at "Info". The firmware then logs the raw pressure, X and Y while the screen is touched. A default verbosity of "Debug" also logs every use of the SPI bus, which makes the emulator skip frames.
+2. Drag horizontally. Enable "Swap X and Y" if the raw Y value changes, and disable it if the raw X value changes.
+3. Enable "Mirror X" if the horizontal raw value decreases when dragging right, and "Mirror Y" if the vertical raw value decreases when dragging down.
 
 ## Game
 

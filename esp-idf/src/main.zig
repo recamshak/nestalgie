@@ -26,7 +26,7 @@ export fn app_main() void {
     spi_bus.init(Lcd.max_transfer_bytes) catch |err| std.debug.panic("cannot start the SPI bus: {t}", .{err});
     const rom = waitForRom();
     if (Benchmark.enabled) Benchmark.run(rom);
-    frontend = Frontend.init(.init(initial_volume_percent)) catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
+    frontend = Frontend.init(.init(initial_brightness_percent), .init(initial_volume_percent)) catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
     nes.init(&frontend, cartridge, .{ .sample_rate = frontend.audio.sample_rate, .buffer = &frontend.audio.buffer });
@@ -45,7 +45,7 @@ fn waitForRom() []const u8 {
     }
 }
 
-/// Unmounting leaves the SPI bus to the LCD and frees the internal RAM of the file system.
+/// Unmounting leaves the SPI bus to the LCD and the touch controller and frees the internal RAM of the file system.
 fn readRomFromSdCard() ![]const u8 {
     const sd_card: SdCard = try .mount();
     // A failed read must unmount too, or the next attempt could not mount the card.

@@ -31,3 +31,8 @@ pub fn init(brightness_percent: u8) idf.Error!void {
     };
     try idf.check(c.ledc_channel_config(@ptrCast(&channel_config)));
 }
+
+pub fn setBrightness(brightness_percent: u8) idf.Error!void {
+    try idf.check(c.ledc_set_duty(speed_mode, channel, brightness.pwmDuty(brightness_percent, full_duty)));
+    try idf.check(c.ledc_update_duty(speed_mode, channel));
+}
