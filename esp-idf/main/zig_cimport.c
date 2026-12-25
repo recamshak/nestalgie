@@ -19,6 +19,7 @@
 #endif
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
+#include "driver/ledc.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_master.h"
 #include "diskio_impl.h"
@@ -54,5 +55,7 @@ _Static_assert(offsetof(esp_lcd_panel_dev_config_t, reset_gpio_num) == 12, "upda
 _Static_assert(offsetof(esp_lcd_panel_dev_config_t, flags) == 20, "update idf.LcdPanelDevConfig");
 _Static_assert(sizeof(i2s_std_config_t) == 72, "update idf.I2sStdConfig");
 _Static_assert(offsetof(i2s_std_config_t, gpio_cfg) == 48, "update idf.I2sStdConfig");
+_Static_assert(sizeof(ledc_channel_config_t) == 40, "update idf.LedcChannelConfig");
+_Static_assert(offsetof(ledc_channel_config_t, flags) == 32, "update idf.LedcChannelConfig");
 _Static_assert(sizeof(sdmmc_card_t) == 204, "update idf.SdmmcCard");
 #endif

@@ -43,9 +43,17 @@ menu "Nestalgie LCD"
     config NESTALGIE_LCD_PIN_RST
         int "ST7789 RST GPIO"
         range -1 48
+        default -1
+        help
+            -1 leaves the reset line unused. The driver then resets the panel with a command, and the
+            RST pin of the module must be wired to 3V3 or EN.
+
+    config NESTALGIE_LCD_PIN_BACKLIGHT
+        int "Backlight GPIO"
+        range 0 48
         default 44
         help
-            -1 leaves the reset line unused.
+            Carries an active-high PWM signal for the transistor behind the backlight pin of the module.
 
     config NESTALGIE_LCD_PIXEL_CLOCK_HZ
         int "SPI pixel clock in Hz"

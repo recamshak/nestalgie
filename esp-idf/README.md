@@ -13,13 +13,22 @@ idf.py -C esp-idf build flash monitor
 
 `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD and the SD card under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the other LCD pins, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD and the SD card under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
-An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings.
+An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings. Such a file keeps its pins and its console until it is updated. The wiring below needs "ST7789 RST GPIO" set to -1 and "Channel for console output" set to "USB Serial/JTAG Controller".
+
+## Wiring
+
+`main/Kconfig.projbuild` lists the default GPIO of every signal. Two pins of the LCD module need attention:
+
+- The backlight pin (BL or LED) goes to GPIO44. The module needs a transistor behind this pin, because a GPIO cannot supply the backlight current.
+- RST goes to 3V3 or EN. The firmware resets the panel with a command.
+
+The console uses the USB port of the board through USB Serial/JTAG, which leaves GPIO43 and GPIO44 to the header.
 
 ## Game
 
-The SD card needs a FAT32 volume with an iNES file in its root directory, in the first partition of the card. The firmware runs the first file in directory order, which is usually the order in which the files were copied. `src/SdCard.zig` reads it into PSRAM. A missing card or an unsupported file logs the error on the console and restarts the chip.
+The SD card needs a FAT32 volume with an iNES file in its root directory, in the first partition of the card. The firmware runs the first file in directory order, which is usually the order in which the files were copied. `src/SdCard.zig` reads it into PSRAM. While no file can be read, the firmware logs the error on the console and tries again every second, so a card can be inserted at any time. An unsupported file logs the error and restarts the chip.
 
 ## Test
 
@@ -27,7 +36,7 @@ The SD card needs a FAT32 volume with an iNES file in its root directory, in the
 
 ## Profile
 
-`profiler.py` builds the firmware with `CONFIG_NESTALGIE_PROFILER` in `build-profile/`, flashes it, captures the console for the given duration and prints where CPU0 spends its time. `sdkconfig.profile` layers the profiler and a USB Serial/JTAG console over `sdkconfig.defaults`, and `build-profile/sdkconfig` holds the result, so `build/` and `sdkconfig` stay untouched.
+`profiler.py` builds the firmware with `CONFIG_NESTALGIE_PROFILER` in `build-profile/`, flashes it, captures the console for the given duration and prints where CPU0 spends its time. `sdkconfig.profile` layers the profiler over `sdkconfig.defaults`, and `build-profile/sdkconfig` holds the result, so `build/` and `sdkconfig` stay untouched.
 
 ```sh
 esp-idf/profiler.py 30s

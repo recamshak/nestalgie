@@ -13,6 +13,10 @@ const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
 const panel_width = 320;
 const picture_x = (panel_width - band_buffers.width) / 2;
 
+/// The ST7789 datasheet requires 120 ms between a reset in sleep mode, its state after power-on, and the Sleep Out
+/// command that starts `esp_lcd_panel_init`. `esp_lcd_panel_reset` waits 20 ms at most.
+const sleep_out_delay_ticks = c.CONFIG_FREERTOS_HZ * 120 / 1000;
+
 /// The largest transfer the SPI bus must accept.
 pub const max_transfer_bytes = @sizeOf(Bands.Buffer);
 
@@ -49,6 +53,7 @@ pub fn init() idf.Error!Lcd {
     var panel: c.esp_lcd_panel_handle_t = null;
     try idf.check(c.esp_lcd_new_panel_st7789(io, @ptrCast(&panel_config), &panel));
     try idf.check(c.esp_lcd_panel_reset(panel));
+    c.vTaskDelay(sleep_out_delay_ticks);
     try idf.check(c.esp_lcd_panel_init(panel));
     try idf.check(c.esp_lcd_panel_swap_xy(panel, true));
     try idf.check(c.esp_lcd_panel_mirror(panel, false, true));

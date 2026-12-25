@@ -175,6 +175,30 @@ pub const I2sStdConfig = extern struct {
     }
 };
 
+/// Mirrors `ledc_channel_config_t` from `driver/ledc.h`. translate-c demotes the C struct to an opaque type
+/// because of its `flags` bitfield.
+pub const LedcChannelConfig = extern struct {
+    gpio_num: c_int,
+    speed_mode: c.ledc_mode_t,
+    channel: c.ledc_channel_t,
+    intr_type: c.ledc_intr_type_t = c.LEDC_INTR_DISABLE,
+    timer_sel: c.ledc_timer_t,
+    duty: u32,
+    hpoint: c_int = 0,
+    sleep_mode: c.ledc_sleep_mode_t = c.LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,
+    flags: packed struct(c_uint) {
+        output_invert: bool = false,
+        _: u31 = 0,
+    } = .{},
+    deconfigure: bool = false,
+
+    comptime {
+        // `main/zig_cimport.c` asserts the same layout of the C struct.
+        std.debug.assert(@sizeOf(LedcChannelConfig) == 40);
+        std.debug.assert(@offsetOf(LedcChannelConfig, "flags") == 32);
+    }
+};
+
 /// Storage for an `sdmmc_card_t` from `sd_protocol_types.h`, which only IDF functions access. translate-c demotes
 /// the C struct to an opaque type because of its bitfields. `main/zig_cimport.c` asserts its size.
 pub const SdmmcCard = extern struct {

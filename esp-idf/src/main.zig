@@ -1,6 +1,7 @@
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const idf = @import("idf.zig");
+const Backlight = @import("Backlight.zig");
 const Benchmark = @import("Benchmark.zig");
 const Frontend = @import("Frontend.zig");
 const Lcd = @import("Lcd.zig");
@@ -15,9 +16,13 @@ var frontend: Frontend = undefined;
 var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
+const initial_brightness_percent = 50;
+const sd_card_retry_ticks = idf.c.CONFIG_FREERTOS_HZ;
+
 export fn app_main() void {
+    Backlight.init(initial_brightness_percent) catch |err| std.debug.panic("cannot start the backlight: {t}", .{err});
     spi_bus.init(Lcd.max_transfer_bytes) catch |err| std.debug.panic("cannot start the SPI bus: {t}", .{err});
-    const rom = readRomFromSdCard() catch |err| std.debug.panic("cannot read a ROM from the SD card: {t}", .{err});
+    const rom = waitForRom();
     if (Benchmark.enabled) Benchmark.run(rom);
     frontend = Frontend.init() catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
@@ -28,10 +33,21 @@ export fn app_main() void {
     nes.run();
 }
 
+/// Retries instead of panicking, because a restart turns the backlight off.
+fn waitForRom() []const u8 {
+    while (true) {
+        if (readRomFromSdCard()) |rom| return rom else |err| {
+            std.log.err("cannot read a ROM from the SD card: {t}", .{err});
+            idf.c.vTaskDelay(sd_card_retry_ticks);
+        }
+    }
+}
+
 /// Unmounting leaves the SPI bus to the LCD and frees the internal RAM of the file system.
 fn readRomFromSdCard() ![]const u8 {
     const sd_card: SdCard = try .mount();
-    const rom = try sd_card.readFirstFile();
+    // A failed read must unmount too, or the next attempt could not mount the card.
+    const rom = sd_card.readFirstFile();
     try sd_card.unmount();
     return rom;
 }

@@ -8,7 +8,7 @@ pub fn build(b: *std.Build) !void {
     const nestalgie = b.dependency("nestalgie", .{ .target = target }).module("nestalgie");
 
     const test_step = b.step("test", "Run the host unit tests");
-    for ([_][]const u8{ "src/SkipPolicy.zig", "src/band_buffers.zig", "src/gpt.zig", "src/rgb565.zig" }) |path| {
+    for ([_][]const u8{ "src/SkipPolicy.zig", "src/band_buffers.zig", "src/brightness.zig", "src/gpt.zig", "src/rgb565.zig" }) |path| {
         const unit_tests = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(path),
             .target = target,
