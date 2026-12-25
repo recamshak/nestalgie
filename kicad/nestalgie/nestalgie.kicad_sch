@@ -2775,7 +2775,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "0e4b4923-10eb-4054-8306-4eb73a2e22a9")
-		(property "Reference" "R3"
+		(property "Reference" "R1"
 			(at 139.7 93.98 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2839,7 +2839,7 @@
 		(instances
 			(project "nestalgie"
 				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
-					(reference "R3")
+					(reference "R1")
 					(unit 1)
 				)
 			)
@@ -3520,7 +3520,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "55a47e49-8493-447c-a477-8b5184312431")
-		(property "Reference" "R5"
+		(property "Reference" "R3"
 			(at 160.02 93.98 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3584,7 +3584,7 @@
 		(instances
 			(project "nestalgie"
 				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
-					(reference "R5")
+					(reference "R3")
 					(unit 1)
 				)
 			)
@@ -3884,7 +3884,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "6d101376-1b71-43fe-9e3f-2e9a24c4c5da")
-		(property "Reference" "R4"
+		(property "Reference" "R2"
 			(at 149.86 93.98 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3948,7 +3948,7 @@
 		(instances
 			(project "nestalgie"
 				(path "/723c0db7-1110-47a1-bb2b-815d743280c3"
-					(reference "R4")
+					(reference "R2")
 					(unit 1)
 				)
 			)
