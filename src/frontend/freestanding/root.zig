@@ -96,7 +96,8 @@ export fn nestalgie_add_folder(listing: *nestalgie.FolderListing, name: [*]const
     return true;
 }
 
-/// Runs the menu and the games started from it. `memory` holds the file names and the ROM.
+/// Runs the menu and the games started from it. `memory` holds the file names and the ROMs.
+/// The fixed buffer does not reuse the memory of a replaced ROM, so a real frontend needs another allocator.
 export fn nestalgie_run_menu(memory: [*]u8, memory_len: usize, sample_rate: u32) void {
     heap = .init(memory[0..memory_len]);
     main_loop.init(&frontend, heap.allocator(), .{ .path = "/games", .name = "Games" }, .{

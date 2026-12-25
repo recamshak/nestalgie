@@ -15,21 +15,24 @@ pub fn MainLoop(comptime Frontend: type) type {
     comptime frontend_contract.assertReadsFiles(Frontend);
     return struct {
         const Self = @This();
+        const Screen = enum { menu, game };
 
         frontend: *Frontend,
         allocator: std.mem.Allocator,
         audio: AudioOutput,
-        /// Silent samples the menu has written into `audio.buffer`.
-        silence_fill: usize = 0,
-        screen: enum { menu, game } = .menu,
+        /// Samples already in `audio.buffer` while the menu is open. While a game runs, its APU tracks both.
+        audio_buffer_fill: usize = 0,
+        screen: Screen = .menu,
         menu: Menu,
-        /// Owned by `allocator`. The cartridge of `nes` points into it.
+        /// Hides the buttons from the menu and the game after a switch between them, until all are released.
+        waiting_for_release: bool = true,
+        /// Owned by `allocator`. The cartridge of `nes` points into it. Empty until a game is loaded.
         rom: []const u8 = &.{},
         cartridge_memory: Cartridge.Memory = .{},
         nes: Nes(Frontend) = undefined,
 
-        /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the ROM and the
-        /// file names. Call `openMenu` or `startGame` before `run`.
+        /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the file
+        /// names and the ROM, or two ROMs while a game replaces another. Call `openMenu` or `startGame` before `run`.
         pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput) void {
             self.* = .{
                 .frontend = frontend,
@@ -44,13 +47,36 @@ pub fn MainLoop(comptime Frontend: type) type {
             self.allocator.free(self.rom);
         }
 
+        /// Opens the menu in the starting folder. A running game is frozen.
         pub fn openMenu(self: *Self) void {
-            self.menu.load(self.frontend);
-            self.screen = .menu;
+            if (self.screen == .game) {
+                // The silence follows the samples the game has already written.
+                self.audio.buffer = self.nes.apu.audio_buffer;
+                self.audio_buffer_fill = self.nes.apu.audio_buffer_fill;
+            }
+            self.menu.open(self.frontend, self.isGameLoaded());
+            self.switchTo(.menu);
         }
 
-        /// Starts the game from a cold start. It receives no buttons until all of them are released.
+        fn resumeGame(self: *Self) void {
+            self.nes.apu.audio_buffer = self.audio.buffer;
+            self.nes.apu.audio_buffer_fill = self.audio_buffer_fill;
+            self.switchTo(.game);
+        }
+
+        fn switchTo(self: *Self, screen: Screen) void {
+            self.screen = screen;
+            self.waiting_for_release = true;
+        }
+
+        fn isGameLoaded(self: *const Self) bool {
+            return self.rom.len > 0;
+        }
+
+        /// Starts the game from a cold start while the menu is open or before `run`. It receives no buttons until all of them are
+        /// released. On failure, the current game stays loaded.
         pub fn startGame(self: *Self, path: []const u8) !void {
+            std.debug.assert(self.screen == .menu);
             const rom = try self.frontend.readFile(path, self.allocator);
             errdefer self.allocator.free(rom);
             const cartridge = try Cartridge.load(rom, &self.cartridge_memory);
@@ -59,30 +85,48 @@ pub fn MainLoop(comptime Frontend: type) type {
             self.rom = rom;
             self.cartridge_memory = .{};
             self.nes.init(self.frontend, cartridge, self.audio);
-            self.nes.controller1_connected = false;
-            self.screen = .game;
+            self.switchTo(.game);
         }
 
         /// Runs until the frontend stops it. `Frontend.swapAudioBuffer` paces both the menu and the game.
         pub fn run(self: *Self) void {
             while (self.frontend.pollInput() == .keep_running) {
+                var buttons = self.fetchButtons();
+                if (buttons.select == 1 and buttons.start == 1) {
+                    self.toggleMenu();
+                    buttons = .{};
+                }
                 switch (self.screen) {
-                    .menu => self.runMenuFrame(),
+                    .menu => self.runMenuFrame(buttons),
                     .game => {
-                        if (self.frontend.fetchController1() == Controller.Status{}) self.nes.controller1_connected = true;
+                        self.nes.controller1_connected = !self.waiting_for_release;
                         self.nes.runFrontendFrame();
                     },
                 }
             }
         }
 
-        fn runMenuFrame(self: *Self) void {
+        /// Returns no buttons until all of them have been released since the last switch.
+        fn fetchButtons(self: *Self) Controller.Status {
+            const buttons = self.frontend.fetchController1();
+            if (buttons == Controller.Status{}) self.waiting_for_release = false;
+            return if (self.waiting_for_release) .{} else buttons;
+        }
+
+        fn toggleMenu(self: *Self) void {
+            switch (self.screen) {
+                .game => self.openMenu(),
+                .menu => if (self.isGameLoaded()) self.resumeGame(),
+            }
+        }
+
+        fn runMenuFrame(self: *Self, buttons: Controller.Status) void {
             if (self.frontend.drawNextFrame()) {
                 self.menu.draw(self.frontend);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            switch (self.menu.update(self.frontend.fetchController1())) {
+            switch (self.menu.update(buttons)) {
                 .none => {},
                 .reload => self.menu.load(self.frontend),
                 .start => |file_name| self.startSelectedGame(file_name) catch |err| {
@@ -100,11 +144,11 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         fn playSilentFrame(self: *Self) void {
             for (0..self.audio.sample_rate / menu_frames_per_second) |_| {
-                self.audio.buffer[self.silence_fill] = 0;
-                self.silence_fill += 1;
-                if (self.silence_fill == self.audio.buffer.len) {
+                self.audio.buffer[self.audio_buffer_fill] = 0;
+                self.audio_buffer_fill += 1;
+                if (self.audio_buffer_fill == self.audio.buffer.len) {
                     self.audio.buffer = self.frontend.swapAudioBuffer(self.audio.buffer);
-                    self.silence_fill = 0;
+                    self.audio_buffer_fill = 0;
                 }
             }
         }
@@ -112,7 +156,8 @@ pub fn MainLoop(comptime Frontend: type) type {
 }
 
 const font = @import("./font.zig");
-const buildRom = @import("./test_harness.zig").buildRom;
+const test_harness = @import("./test_harness.zig");
+const buildRom = test_harness.buildRom;
 
 /// Keeps the last drawn picture and serves files from memory.
 const TestFrontend = struct {
@@ -137,8 +182,11 @@ const TestFrontend = struct {
     controller1: Controller.Status = .{},
     frames_left: usize = 0,
     picture: [240][256]u8 = undefined,
-    audio_buffer: [256]i16 = undefined,
+    audio_buffers: [2][256]i16 = undefined,
+    filling_buffer_index: u1 = 0,
     handed_over_samples: usize = 0,
+    /// The first samples handed over.
+    samples: [16 * 1024]i16 = undefined,
 
     pub fn beginScanline(self: *TestFrontend, y: u8) *[256]u8 {
         return &self.picture[y];
@@ -147,8 +195,13 @@ const TestFrontend = struct {
     pub fn endScanline(_: *TestFrontend, _: u8) void {}
 
     pub fn swapAudioBuffer(self: *TestFrontend, filled: []i16) []i16 {
+        std.debug.assert(filled.ptr == &self.audio_buffers[self.filling_buffer_index]);
+        const kept = self.samples[@min(self.handed_over_samples, self.samples.len)..];
+        const kept_count = @min(kept.len, filled.len);
+        @memcpy(kept[0..kept_count], filled[0..kept_count]);
         self.handed_over_samples += filled.len;
-        return filled;
+        self.filling_buffer_index +%= 1;
+        return &self.audio_buffers[self.filling_buffer_index];
     }
 
     pub fn fetchController1(self: *TestFrontend) Controller.Status {
@@ -208,7 +261,7 @@ const TestSystem = struct {
         self.frontend = .{ .folders = folders };
         self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .{
             .sample_rate = 44_100,
-            .buffer = &self.frontend.audio_buffer,
+            .buffer = &self.frontend.audio_buffers[0],
         });
     }
 
@@ -267,6 +320,8 @@ const TestSystem = struct {
         try std.testing.expect(selected.highlighted);
     }
 };
+
+const select_start: Controller.Status = .{ .select = 1, .start = 1 };
 
 /// Sets $00 to 1 once button A reads as down, and increments $01 on every read.
 const record_a_presses = [_]u8{
@@ -399,6 +454,8 @@ test "a game that cannot start shows an error and the menu stays usable" {
     for ([_][]const u8{ "Unsupported mapper", "Not an iNES file", "Cannot read file" }) |message| {
         system.press(.{ .a = 1 });
         try system.expectLine(27, message);
+        system.press(select_start);
+        try system.expectLine(27, message);
         system.press(.{ .down = 1 });
         try system.expectLine(27, hints);
     }
@@ -512,4 +569,166 @@ test "B leaves a subfolder that cannot be read" {
     system.press(.{ .b = 1 });
     try system.expectLine(0, "My games");
     try system.expectSelected(2, "broken/");
+}
+
+test "Select+Start freezes the game, plays silence and resumes the game exactly where it was" {
+    const rom = buildRom(0, 1, &test_harness.vblank_paced_tone);
+    const files = [_]TestFrontend.File{.{ .name = "tone.nes", .contents = &rom }};
+    var uninterrupted: TestSystem = undefined;
+    uninterrupted.openMenu(&files);
+    defer uninterrupted.deinit();
+    var paused: TestSystem = undefined;
+    paused.openMenu(&files);
+    defer paused.deinit();
+    for ([_]*TestSystem{ &uninterrupted, &paused }) |system| {
+        system.press(.{ .a = 1 });
+        system.hold(.{}, 4);
+    }
+    const nes = &paused.main_loop.nes;
+    const samples_before_pause = paused.frontend.handed_over_samples + nes.apu.audio_buffer_fill;
+    const cycles_before_pause = nes.total_cpu_cycles;
+
+    paused.hold(select_start, 2);
+    try std.testing.expectEqual(.menu, paused.main_loop.screen);
+    paused.hold(.{}, 3);
+    try std.testing.expectEqual(cycles_before_pause, nes.total_cpu_cycles);
+    const silent_samples = 5 * 44_100 / menu_frames_per_second;
+
+    paused.hold(select_start, 1);
+    paused.hold(.{}, 7);
+    uninterrupted.hold(.{}, 8);
+
+    const reference = &uninterrupted.main_loop.nes;
+    try std.testing.expectEqual(reference.total_cpu_cycles, nes.total_cpu_cycles);
+    try std.testing.expectEqualSlices(u8, &reference.internal_ram, &nes.internal_ram);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&uninterrupted.frontend.picture), std.mem.asBytes(&paused.frontend.picture));
+    const expected = uninterrupted.frontend.samples[0..uninterrupted.frontend.handed_over_samples];
+    const actual = paused.frontend.samples[0..paused.frontend.handed_over_samples];
+    const resumed_at = samples_before_pause + silent_samples;
+    try std.testing.expect(std.mem.max(i16, expected[0..samples_before_pause]) > 0);
+    try std.testing.expectEqualSlices(i16, expected[0..samples_before_pause], actual[0..samples_before_pause]);
+    try std.testing.expect(std.mem.allEqual(i16, actual[samples_before_pause..resumed_at], 0));
+    const compared = @min(expected.len - samples_before_pause, actual.len - resumed_at);
+    // Eight frames were run after the pause. The last buffer of each system may not be handed over yet.
+    try std.testing.expect(compared > 7 * 44_100 / menu_frames_per_second);
+    try std.testing.expectEqualSlices(i16, expected[samples_before_pause..][0..compared], actual[resumed_at..][0..compared]);
+}
+
+test "the menu and the resumed game receive no buttons until all of them are released" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "1.nes", .contents = &rom }, .{ .name = "2.nes" } });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+
+    system.hold(select_start, 1);
+    system.hold(.{ .select = 1, .down = 1 }, 1);
+    system.hold(select_start, 1);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.hold(.{}, 1);
+    try system.expectSelected(2, "1");
+
+    const ram = &system.main_loop.nes.internal_ram;
+    ram[1] = 0;
+    system.hold(select_start, 1);
+    system.hold(.{ .select = 1, .a = 1 }, 1);
+    system.hold(select_start, 1);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expect(ram[1] > 0);
+    try std.testing.expectEqual(0, ram[0]);
+
+    system.hold(.{}, 1);
+    system.hold(.{ .a = 1 }, 1);
+    try std.testing.expectEqual(1, ram[0]);
+}
+
+test "Select+Start opens the menu in the starting folder and resumes from any folder" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games" },
+        .{ .path = "games/a" },
+        .{ .path = "games/b", .files = &.{.{ .name = "mario.nes", .contents = &rom }} },
+    });
+    defer system.deinit();
+    system.press(select_start);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.press(.{ .down = 1 });
+    try system.expectLine(27, "A: open  L/R: page");
+    system.press(.{ .a = 1 });
+    system.press(.{ .a = 1 });
+
+    system.press(select_start);
+    try system.expectLine(0, "My games");
+    try system.expectSelected(2, "a/");
+    try system.expectLine(27, "A:open Sel+Start:resume");
+    system.press(.{ .b = 1 });
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    try system.expectLine(0, "b");
+    try system.expectLine(27, "A:start B:up Sel+Start:resume");
+    system.press(select_start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+}
+
+test "choosing a game again starts it with cleared RAM" {
+    const rom = buildRom(4, 1, &.{
+        0xAD, 0x00, 0x60, 0x85, 0x00, // LDA $6000; STA $00
+        0xE6, 0x01, // INC $01
+        0xA9, 0x5A, 0x8D, 0x00, 0x60, // LDA #$5A; STA $6000
+        0x4C, 0x0C, 0xC1, // JMP *
+    });
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    const memory = &system.main_loop.cartridge_memory;
+    try std.testing.expectEqual(0x5A, memory.prg_ram[0]);
+    memory.chr_ram[0] = 0x5A;
+    memory.vram[0] = 0x5A;
+
+    system.press(select_start);
+    system.press(.{ .a = 1 });
+
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1 }, system.main_loop.nes.internal_ram[0..2]);
+    try std.testing.expectEqual(0, memory.chr_ram[0]);
+    try std.testing.expectEqual(0, memory.vram[0]);
+}
+
+test "after a failed load the current game resumes, and another game can replace it" {
+    const current = buildRom(4, 1, &.{
+        0xA9, 0x5A, 0x8D, 0x00, 0x60, // LDA #$5A; STA $6000
+        0xE6, 0x01, // $C105: INC $01
+        0xAD, 0x00, 0x60, 0x85, 0x00, // LDA $6000; STA $00
+        0x4C, 0x05, 0xC1, // JMP $C105
+    });
+    const unsupported = buildRom(255, 1, &.{});
+    const other = buildRom(0, 1, &.{
+        0xA9, 0x77, 0x85, 0x02, // LDA #$77; STA $02
+        0x4C, 0x04, 0xC1, // JMP *
+    });
+    var system: TestSystem = undefined;
+    system.openMenu(&.{
+        .{ .name = "1.nes", .contents = &current },
+        .{ .name = "2.nes", .contents = &unsupported },
+        .{ .name = "3.nes", .contents = &other },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+
+    system.press(select_start);
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    try system.expectLine(27, "Unsupported mapper");
+    const ram = &system.main_loop.nes.internal_ram;
+    ram[0..2].* = .{ 0, 0 };
+    system.press(select_start);
+    try std.testing.expect(ram[1] > 0);
+    try std.testing.expectEqual(0x5A, ram[0]);
+
+    system.press(select_start);
+    for (0..2) |_| system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0x77 }, ram[0..3]);
 }

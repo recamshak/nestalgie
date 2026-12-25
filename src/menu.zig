@@ -53,8 +53,9 @@ folder_failed: bool = false,
 error_message: ?[]const u8 = null,
 selected: usize = 0,
 first_visible: usize = 0,
-/// Starts with every button down, so a button already held when the menu opens has to be pressed again.
-previous_buttons: Controller.Status = @bitCast(@as(u8, 0xFF)),
+previous_buttons: Controller.Status = .{},
+/// Whether the hints mention resuming the current game.
+can_resume: bool = false,
 
 /// The slices of `starting_folder` must outlive the menu.
 pub fn init(allocator: std.mem.Allocator, starting_folder: Folder) Menu {
@@ -69,6 +70,13 @@ pub fn deinit(self: *Menu) void {
 /// The path of the folder the menu shows. Valid until the player enters or leaves a folder.
 pub fn currentPath(self: *const Menu) []const u8 {
     return if (self.inSubfolder()) self.subfolder_path.items else self.starting_folder.path;
+}
+
+/// Shows the starting folder.
+pub fn open(self: *Menu, frontend: anytype, can_resume: bool) void {
+    self.subfolder_path.clearRetainingCapacity();
+    self.can_resume = can_resume;
+    self.load(frontend);
 }
 
 /// Reads the current folder and selects its first entry.
@@ -102,9 +110,10 @@ pub fn showError(self: *Menu, err: anyerror) void {
     };
 }
 
-/// Runs once per frame.
+/// Runs once per frame. Select and Start are left to `MainLoop`, which also hides buttons held since the menu opened.
 pub fn update(self: *Menu, buttons: Controller.Status) Action {
-    const pressed_bits = @as(u8, @bitCast(buttons)) & ~@as(u8, @bitCast(self.previous_buttons));
+    const unused: Controller.Status = .{ .select = 1, .start = 1 };
+    const pressed_bits = @as(u8, @bitCast(buttons)) & ~@as(u8, @bitCast(self.previous_buttons)) & ~@as(u8, @bitCast(unused));
     self.previous_buttons = buttons;
     const pressed: Controller.Status = @bitCast(pressed_bits);
 
@@ -230,6 +239,14 @@ fn line(self: *const Menu, index: usize) Line {
 
 fn hints(self: *const Menu) []const u8 {
     const in_subfolder = self.inSubfolder();
+    if (self.can_resume) {
+        // The full hint only fits in a line with less spacing and without the page buttons.
+        if (self.entryCount() == 0) return if (in_subfolder) "B:up Sel+Start:resume" else "Sel+Start:resume";
+        return switch (self.entry(self.selected)) {
+            .folder => if (in_subfolder) "A:open B:up Sel+Start:resume" else "A:open Sel+Start:resume",
+            .game => if (in_subfolder) "A:start B:up Sel+Start:resume" else "A:start Sel+Start:resume",
+        };
+    }
     if (self.entryCount() == 0) return if (in_subfolder) "B: up" else "";
     return switch (self.entry(self.selected)) {
         .folder => if (in_subfolder) "A: open  B: up  L/R: page" else "A: open  L/R: page",

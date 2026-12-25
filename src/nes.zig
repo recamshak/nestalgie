@@ -25,8 +25,8 @@ pub fn Nes(comptime Frontend: type) type {
         ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
         controller: Controller,
-        /// A disconnected controller 1 reads as having no button down. `MainLoop` uses this to hide the button that
-        /// started the game until it is released.
+        /// A disconnected controller 1 reads as having no button down. `MainLoop` uses this to hide the buttons
+        /// that started or resumed the game until they are released.
         controller1_connected: bool = true,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
@@ -238,22 +238,8 @@ test "the main loop runs and presents one frame per input poll until the fronten
     try std.testing.expectApproxEqAbs(3 * ntsc_cpu_cycles_per_frame, @as(f64, @floatFromInt(system.nes.total_cpu_cycles)), 10);
 }
 
-/// Plays a pulse tone and changes its pitch on every VBlank it sees in PPUSTATUS.
-const vblank_paced_tone = [_]u8{
-    0xA9, 0x18, 0x8D, 0x01, 0x20, // LDA #$18; STA $2001
-    0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
-    0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000
-    0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
-    0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
-    0x2C, 0x02, 0x20, // $C119: BIT $2002
-    0x10, 0xFB, // BPL $C119
-    0xE6, 0x00, // INC $00
-    0xA5, 0x00, 0x8D, 0x02, 0x40, // LDA $00; STA $4002
-    0x4C, 0x19, 0xC1, // JMP $C119
-};
-
 test "the main loop draws only the frames the frontend is ready for" {
-    const rom = buildRom(0, 1, &vblank_paced_tone);
+    const rom = buildRom(0, 1, &test_harness.vblank_paced_tone);
     var system: HeadlessNes = undefined;
     try system.init(&rom);
     system.frontend.frames_before_stop = 6;
@@ -268,7 +254,7 @@ test "the main loop draws only the frames the frontend is ready for" {
 }
 
 test "skipping every other frame produces the same audio samples and CPU-visible state as drawing every frame" {
-    const rom = buildRom(0, 1, &vblank_paced_tone);
+    const rom = buildRom(0, 1, &test_harness.vblank_paced_tone);
     var drawn: HeadlessNes = undefined;
     try drawn.init(&rom);
     var skipping: HeadlessNes = undefined;

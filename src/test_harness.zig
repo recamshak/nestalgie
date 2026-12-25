@@ -99,6 +99,20 @@ pub fn buildRom(comptime mapper_id: u8, comptime prg_bank_count: u8, program: []
     return rom;
 }
 
+/// Plays a pulse tone and changes its pitch on every VBlank it sees in PPUSTATUS.
+pub const vblank_paced_tone = [_]u8{
+    0xA9, 0x18, 0x8D, 0x01, 0x20, // LDA #$18; STA $2001
+    0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+    0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000
+    0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
+    0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
+    0x2C, 0x02, 0x20, // $C119: BIT $2002
+    0x10, 0xFB, // BPL $C119
+    0xE6, 0x00, // INC $00
+    0xA5, 0x00, 0x8D, 0x02, 0x40, // LDA $00; STA $4002
+    0x4C, 0x19, 0xC1, // JMP $C119
+};
+
 /// `rom` is an image from `buildRom`.
 pub fn prgBank(rom: []u8, index: usize) *[prg_bank_size]u8 {
     return rom[16 + index * prg_bank_size ..][0..prg_bank_size];
