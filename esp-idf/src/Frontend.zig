@@ -17,7 +17,8 @@ const rgb565 = @import("rgb565.zig");
 const Self = @This();
 
 const fps_log_interval_us = std.time.us_per_s;
-const swipe_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_SENSITIVITY_PERCENT) / 100;
+const brightness_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_BRIGHTNESS_SENSITIVITY_PERCENT) / 100;
+const volume_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_VOLUME_SENSITIVITY_PERCENT) / 100;
 
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
@@ -35,7 +36,12 @@ pub fn init(brightness: Level, volume: Level) idf.Error!Self {
         .lcd = try .init(),
         .audio = try .init(.init(volume.percent())),
         .touch = try .init(),
-        .controls = .{ .brightness = brightness, .volume = volume, .sensitivity = swipe_sensitivity },
+        .controls = .{
+            .brightness = brightness,
+            .volume = volume,
+            .brightness_sensitivity = brightness_sensitivity,
+            .volume_sensitivity = volume_sensitivity,
+        },
         .last_log_us = idf.c.esp_timer_get_time(),
     };
 }

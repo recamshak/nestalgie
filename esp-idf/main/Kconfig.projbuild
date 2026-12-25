@@ -95,12 +95,19 @@ menu "Nestalgie touch"
         help
             Reverses the vertical direction of the screen, after X and Y are swapped.
 
-    config NESTALGIE_TOUCH_SENSITIVITY_PERCENT
-        int "Swipe sensitivity in percent"
+    config NESTALGIE_TOUCH_BRIGHTNESS_SENSITIVITY_PERCENT
+        int "Brightness swipe sensitivity in percent"
         range 25 1000
         default 200
         help
-            At 100, a drag across the full screen covers the full range of a level. At 200, half the screen does.
+            At 100, a drag across the full screen width covers the full range. At 200, half the width does.
+
+    config NESTALGIE_TOUCH_VOLUME_SENSITIVITY_PERCENT
+        int "Volume swipe sensitivity in percent"
+        range 25 1000
+        default 100
+        help
+            At 100, a drag across the full screen height covers the full range. At 200, half the height does.
 
 endmenu
 
