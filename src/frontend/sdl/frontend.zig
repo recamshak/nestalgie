@@ -60,7 +60,11 @@ pub fn listFolder(self: *Self, path: []const u8, listing: *nestalgie.FolderListi
             .sym_link, .unknown => if (folder.statFile(self.io, entry.name, .{})) |stat| stat.kind else |_| .file,
             else => entry.kind,
         };
-        if (kind == .file) try listing.addFile(entry.name);
+        switch (kind) {
+            .file => try listing.addFile(entry.name),
+            .directory => try listing.addFolder(entry.name),
+            else => {},
+        }
     }
 }
 

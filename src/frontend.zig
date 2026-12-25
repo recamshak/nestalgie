@@ -19,7 +19,8 @@
 //! A frontend passed to `MainLoop` also provides two file operations:
 //!
 //! - `listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void` calls `listing.addFile` for
-//!   every file of a folder, in any order and without filtering.
+//!   every file of a folder and `listing.addFolder` for every subfolder except `.` and `..`, in any order and
+//!   without other filtering.
 //! - `readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8` returns the contents of a file in
 //!   memory from `allocator`, which the caller frees.
 //!
@@ -33,10 +34,11 @@ pub const LoopControl = enum { keep_running, stop };
 /// Whether a frame writes pixels into frontend memory.
 pub const FrameVideo = enum { draw, skip };
 
-/// File names of a folder, filled by `Frontend.listFolder`.
+/// Names of the files and subfolders of a folder, filled by `Frontend.listFolder`.
 pub const FolderListing = struct {
     arena: std.heap.ArenaAllocator,
     files: std.ArrayList([]const u8) = .empty,
+    folders: std.ArrayList([]const u8) = .empty,
 
     pub fn init(allocator: Allocator) FolderListing {
         return .{ .arena = .init(allocator) };
@@ -48,13 +50,23 @@ pub const FolderListing = struct {
 
     pub fn clear(self: *FolderListing) void {
         self.files = .empty;
+        self.folders = .empty;
         _ = self.arena.reset(.free_all);
     }
 
     /// Copies `name`, which has no folder part.
     pub fn addFile(self: *FolderListing, name: []const u8) Allocator.Error!void {
+        try self.addName(&self.files, name);
+    }
+
+    /// Copies `name`, which has no parent folder part and no trailing `/`.
+    pub fn addFolder(self: *FolderListing, name: []const u8) Allocator.Error!void {
+        try self.addName(&self.folders, name);
+    }
+
+    fn addName(self: *FolderListing, names: *std.ArrayList([]const u8), name: []const u8) Allocator.Error!void {
         const allocator = self.arena.allocator();
-        try self.files.append(allocator, try allocator.dupe(u8, name));
+        try names.append(allocator, try allocator.dupe(u8, name));
     }
 };
 

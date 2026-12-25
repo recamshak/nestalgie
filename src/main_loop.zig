@@ -87,13 +87,13 @@ pub fn MainLoop(comptime Frontend: type) type {
                 .reload => self.menu.load(self.frontend),
                 .start => |file_name| self.startSelectedGame(file_name) catch |err| {
                     std.log.warn("cannot start '{s}': {t}", .{ file_name, err });
-                    self.menu.showStartError(err);
+                    self.menu.showError(err);
                 },
             }
         }
 
         fn startSelectedGame(self: *Self, file_name: []const u8) !void {
-            const path = try std.mem.concat(self.allocator, u8, &.{ self.menu.folder.path, "/", file_name });
+            const path = try std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
             defer self.allocator.free(path);
             try self.startGame(path);
         }
@@ -125,9 +125,15 @@ const TestFrontend = struct {
         contents: ?[]const u8 = "",
     };
 
+    const Folder = struct {
+        path: []const u8,
+        /// Null makes the folder unreadable.
+        files: ?[]const File = &.{},
+    };
+
     palette: [64]u8 = std.simd.iota(u8, 64),
-    /// Null makes the folder unreadable.
-    files: ?[]const File,
+    /// Subfolders are the folders whose path is one level deeper.
+    folders: []const Folder,
     controller1: Controller.Status = .{},
     frames_left: usize = 0,
     picture: [240][256]u8 = undefined,
@@ -162,16 +168,26 @@ const TestFrontend = struct {
     pub fn presentFrame(_: *TestFrontend) void {}
 
     pub fn listFolder(self: *TestFrontend, path: []const u8, listing: *FolderListing) anyerror!void {
-        try std.testing.expectEqualStrings("games", path);
-        const files = self.files orelse return error.AccessDenied;
+        const files = try self.filesIn(path);
         for (files) |file| try listing.addFile(file.name);
+        for (self.folders) |folder| {
+            const parent = std.fs.path.dirnamePosix(folder.path) orelse continue;
+            if (std.mem.eql(u8, parent, path)) try listing.addFolder(std.fs.path.basenamePosix(folder.path));
+        }
     }
 
     pub fn readFile(self: *TestFrontend, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
-        for (self.files.?) |file| {
-            if (!std.mem.eql(u8, path, file.name) and
-                !(std.mem.startsWith(u8, path, "games/") and std.mem.eql(u8, path["games/".len..], file.name))) continue;
+        const files = try self.filesIn(std.fs.path.dirnamePosix(path) orelse return error.FileNotFound);
+        for (files) |file| {
+            if (!std.mem.eql(u8, std.fs.path.basenamePosix(path), file.name)) continue;
             return allocator.dupe(u8, file.contents orelse return error.AccessDenied);
+        }
+        return error.FileNotFound;
+    }
+
+    fn filesIn(self: *TestFrontend, path: []const u8) ![]const File {
+        for (self.folders) |folder| {
+            if (std.mem.eql(u8, folder.path, path)) return folder.files orelse error.AccessDenied;
         }
         return error.FileNotFound;
     }
@@ -184,10 +200,12 @@ const TestSystem = struct {
     frontend: TestFrontend,
     main_loop: MainLoop(TestFrontend),
     line_buffer: [30]u8,
+    /// Used by `openMenu` only.
+    starting_folder: [1]TestFrontend.Folder,
 
-    fn init(self: *TestSystem, files: ?[]const TestFrontend.File) void {
+    fn init(self: *TestSystem, folders: []const TestFrontend.Folder) void {
         std.testing.log_level = .err;
-        self.frontend = .{ .files = files };
+        self.frontend = .{ .folders = folders };
         self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .{
             .sample_rate = 44_100,
             .buffer = &self.frontend.audio_buffer,
@@ -195,7 +213,13 @@ const TestSystem = struct {
     }
 
     fn openMenu(self: *TestSystem, files: ?[]const TestFrontend.File) void {
-        self.init(files);
+        self.starting_folder = .{.{ .path = "games", .files = files }};
+        self.openMenuWithFolders(&self.starting_folder);
+    }
+
+    /// The menu starts in the folder `games`.
+    fn openMenuWithFolders(self: *TestSystem, folders: []const TestFrontend.Folder) void {
+        self.init(folders);
         self.main_loop.openMenu();
         self.hold(.{}, 1);
     }
@@ -370,7 +394,7 @@ test "a game that cannot start shows an error and the menu stays usable" {
     });
     defer system.deinit();
 
-    const hints = "A: start  Left/Right: page";
+    const hints = "A: start  L/R: page";
     try system.expectLine(27, hints);
     for ([_][]const u8{ "Unsupported mapper", "Not an iNES file", "Cannot read file" }) |message| {
         system.press(.{ .a = 1 });
@@ -399,8 +423,93 @@ test "A retries a folder that cannot be read" {
     try system.expectLine(2, "");
     try system.expectLine(27, "Cannot read folder  A: retry");
 
-    system.frontend.files = &.{.{ .name = "mario.nes" }};
+    system.starting_folder[0].files = &.{.{ .name = "mario.nes" }};
     system.press(.{ .a = 1 });
 
     try system.expectSelected(2, "mario");
+}
+
+test "folders are listed before games with a slash that stays visible when the name is cut off" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{.{ .name = "asterix.nes" }} },
+        .{ .path = "games/puzzle" },
+        .{ .path = "games/puzzle/nested" },
+        .{ .path = "games/A folder name longer than thirty characters" },
+        .{ .path = "games/Platform.nes" },
+    });
+    defer system.deinit();
+
+    try system.expectSelected(2, "A folder name longer than thi/");
+    try system.expectLine(3, "Platform.nes/");
+    try system.expectLine(4, "puzzle/");
+    try system.expectLine(5, "asterix");
+    try system.expectLine(6, "");
+}
+
+test "A opens a folder and B goes up to the starting folder, selecting the first entry" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{.{ .name = "zelda.nes" }} },
+        .{ .path = "games/action" },
+        .{ .path = "games/puzzle", .files = &.{.{ .name = "tetris.nes" }} },
+        .{ .path = "games/puzzle/empty" },
+    });
+    defer system.deinit();
+    try system.expectLine(27, "A: open  L/R: page");
+
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    try system.expectLine(0, "puzzle");
+    try system.expectSelected(2, "empty/");
+    try system.expectLine(3, "tetris");
+    try system.expectLine(27, "A: open  B: up  L/R: page");
+    system.press(.{ .down = 1 });
+    try system.expectLine(27, "A: start  B: up  L/R: page");
+
+    system.press(.{ .up = 1 });
+    system.press(.{ .a = 1 });
+    try system.expectLine(0, "empty");
+    try system.expectLine(2, "No .nes files in this folder");
+    try system.expectLine(27, "B: up");
+
+    system.press(.{ .b = 1 });
+    try system.expectLine(0, "puzzle");
+    system.press(.{ .b = 1 });
+    try system.expectLine(0, "My games");
+    try system.expectSelected(2, "action/");
+
+    system.press(.{ .down = 1 });
+    system.press(.{ .b = 1 });
+    try system.expectLine(0, "My games");
+    try system.expectSelected(3, "puzzle/");
+}
+
+test "a game in a nested folder starts" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games" },
+        .{ .path = "games/a" },
+        .{ .path = "games/a/b", .files = &.{.{ .name = "mario.nes", .contents = &rom }} },
+    });
+    defer system.deinit();
+
+    for (0..3) |_| system.press(.{ .a = 1 });
+
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+}
+
+test "B leaves a subfolder that cannot be read" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{ .{ .path = "games" }, .{ .path = "games/broken", .files = null } });
+    defer system.deinit();
+
+    system.press(.{ .a = 1 });
+    try system.expectLine(0, "broken");
+    try system.expectLine(27, "Cannot read  A: retry  B: up");
+
+    system.press(.{ .b = 1 });
+    try system.expectLine(0, "My games");
+    try system.expectSelected(2, "broken/");
 }

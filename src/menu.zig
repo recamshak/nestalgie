@@ -1,4 +1,4 @@
-//! Lists the games of a folder and lets the player pick one with the controller.
+//! Lists the subfolders and games of a folder and lets the player browse them and pick a game with the controller.
 //! It draws text on rows 8 to 231, the area visible on NTSC.
 const std = @import("std");
 const Controller = @import("./controller.zig");
@@ -22,10 +22,11 @@ const white = 0x30;
 
 const game_extension = ".nes";
 
+/// The starting folder. The player cannot browse above it.
 pub const Folder = struct {
-    /// Passed to `Frontend.listFolder`. The path of a file is this path, a `/` and the file name.
+    /// Passed to `Frontend.listFolder`. The path of an entry is this path, a `/` and the name of the entry.
     path: []const u8,
-    /// Shown as the title of the menu.
+    /// Shown as the title of the menu in this folder.
     name: []const u8,
 };
 
@@ -36,7 +37,16 @@ pub const Action = union(enum) {
     start: []const u8,
 };
 
-folder: Folder,
+const Entry = union(enum) {
+    folder: []const u8,
+    /// File name.
+    game: []const u8,
+};
+
+allocator: std.mem.Allocator,
+starting_folder: Folder,
+/// Path of the current folder, including the path of the starting folder. Empty in the starting folder.
+subfolder_path: std.ArrayList(u8) = .empty,
 listing: FolderListing,
 folder_failed: bool = false,
 /// Replaces the button hints.
@@ -46,33 +56,41 @@ first_visible: usize = 0,
 /// Starts with every button down, so a button already held when the menu opens has to be pressed again.
 previous_buttons: Controller.Status = @bitCast(@as(u8, 0xFF)),
 
-/// The slices of `folder` must outlive the menu.
-pub fn init(allocator: std.mem.Allocator, folder: Folder) Menu {
-    return .{ .folder = folder, .listing = .init(allocator) };
+/// The slices of `starting_folder` must outlive the menu.
+pub fn init(allocator: std.mem.Allocator, starting_folder: Folder) Menu {
+    return .{ .allocator = allocator, .starting_folder = starting_folder, .listing = .init(allocator) };
 }
 
 pub fn deinit(self: *Menu) void {
     self.listing.deinit();
+    self.subfolder_path.deinit(self.allocator);
 }
 
-/// Reads the folder and selects its first game.
+/// The path of the folder the menu shows. Valid until the player enters or leaves a folder.
+pub fn currentPath(self: *const Menu) []const u8 {
+    return if (self.inSubfolder()) self.subfolder_path.items else self.starting_folder.path;
+}
+
+/// Reads the current folder and selects its first entry.
 pub fn load(self: *Menu, frontend: anytype) void {
     self.listing.clear();
     self.selected = 0;
     self.first_visible = 0;
     self.folder_failed = false;
     self.error_message = null;
-    frontend.listFolder(self.folder.path, &self.listing) catch |err| {
-        std.log.warn("cannot read the folder '{s}': {t}", .{ self.folder.path, err });
+    frontend.listFolder(self.currentPath(), &self.listing) catch |err| {
+        std.log.warn("cannot read the folder '{s}': {t}", .{ self.currentPath(), err });
         self.listing.clear();
         self.folder_failed = true;
-        self.error_message = "Cannot read folder  A: retry";
+        self.error_message = if (self.inSubfolder()) "Cannot read  A: retry  B: up" else "Cannot read folder  A: retry";
         return;
     };
     self.keepGames();
+    std.mem.sort([]const u8, self.listing.folders.items, @as(usize, 0), isListedBefore);
+    std.mem.sort([]const u8, self.listing.files.items, game_extension.len, isListedBefore);
 }
 
-pub fn showStartError(self: *Menu, err: anyerror) void {
+pub fn showError(self: *Menu, err: anyerror) void {
     self.error_message = switch (err) {
         error.UnsupportedMapper => "Unsupported mapper",
         error.UnsupportedTrainer => "Unsupported trainer",
@@ -90,15 +108,29 @@ pub fn update(self: *Menu, buttons: Controller.Status) Action {
     self.previous_buttons = buttons;
     const pressed: Controller.Status = @bitCast(pressed_bits);
 
-    if (self.folder_failed) return if (pressed.a == 1) .reload else .none;
-    const games = self.listing.files.items;
-    if (games.len == 0 or pressed_bits == 0) return .none;
+    if (pressed_bits == 0) return .none;
+    if (self.folder_failed and pressed.a == 1) return .reload;
+    if (pressed.b == 1 and self.inSubfolder()) {
+        self.leaveSubfolder();
+        return .reload;
+    }
+    const count = self.entryCount();
+    if (count == 0) return .none;
 
     self.error_message = null;
-    if (pressed.a == 1) return .{ .start = games[self.selected] };
+    if (pressed.a == 1) switch (self.entry(self.selected)) {
+        .game => |file_name| return .{ .start = file_name },
+        .folder => |name| {
+            self.enterSubfolder(name) catch |err| {
+                self.showError(err);
+                return .none;
+            };
+            return .reload;
+        },
+    };
 
-    const last = games.len - 1;
-    const last_first_visible = games.len -| page_size;
+    const last = count - 1;
+    const last_first_visible = count -| page_size;
     if (pressed.up == 1) self.selected -|= 1;
     if (pressed.down == 1) self.selected = @min(self.selected + 1, last);
     if (pressed.left == 1) {
@@ -113,6 +145,39 @@ pub fn update(self: *Menu, buttons: Controller.Status) Action {
     return .none;
 }
 
+fn inSubfolder(self: *const Menu) bool {
+    return self.subfolder_path.items.len > 0;
+}
+
+fn enterSubfolder(self: *Menu, name: []const u8) !void {
+    const parent = if (self.inSubfolder()) "" else self.starting_folder.path;
+    try self.subfolder_path.ensureUnusedCapacity(self.allocator, parent.len + 1 + name.len);
+    self.subfolder_path.appendSliceAssumeCapacity(parent);
+    self.subfolder_path.appendAssumeCapacity('/');
+    self.subfolder_path.appendSliceAssumeCapacity(name);
+}
+
+fn leaveSubfolder(self: *Menu) void {
+    const parent_length = std.mem.lastIndexOfScalar(u8, self.subfolder_path.items, '/').?;
+    const parent_is_starting_folder = parent_length == self.starting_folder.path.len;
+    self.subfolder_path.shrinkRetainingCapacity(if (parent_is_starting_folder) 0 else parent_length);
+}
+
+fn title(self: *const Menu) []const u8 {
+    return if (self.inSubfolder()) std.fs.path.basenamePosix(self.subfolder_path.items) else self.starting_folder.name;
+}
+
+fn entryCount(self: *const Menu) usize {
+    return self.listing.folders.items.len + self.listing.files.items.len;
+}
+
+/// Folders come before games.
+fn entry(self: *const Menu, index: usize) Entry {
+    const folders = self.listing.folders.items;
+    if (index < folders.len) return .{ .folder = folders[index] };
+    return .{ .game = self.listing.files.items[index - folders.len] };
+}
+
 fn keepGames(self: *Menu) void {
     const files = &self.listing.files;
     var game_count: usize = 0;
@@ -122,11 +187,11 @@ fn keepGames(self: *Menu) void {
         game_count += 1;
     }
     files.shrinkRetainingCapacity(game_count);
-    std.mem.sort([]const u8, files.items, {}, isListedBefore);
 }
 
-fn isListedBefore(_: void, a: []const u8, b: []const u8) bool {
-    return switch (std.ascii.orderIgnoreCase(displayName(a), displayName(b))) {
+/// Ignores the last `extension_length` bytes, which are not displayed.
+fn isListedBefore(extension_length: usize, a: []const u8, b: []const u8) bool {
+    return switch (std.ascii.orderIgnoreCase(a[0 .. a.len - extension_length], b[0 .. b.len - extension_length])) {
         .lt => true,
         .gt => false,
         // Folders have no defined order, so names that differ only in case need a fixed one.
@@ -134,30 +199,41 @@ fn isListedBefore(_: void, a: []const u8, b: []const u8) bool {
     };
 }
 
-fn displayName(file_name: []const u8) []const u8 {
-    return file_name[0 .. file_name.len - game_extension.len];
-}
-
 const Line = struct {
     text: []const u8 = "",
+    /// Follows the text, which is cut off to leave room for it.
+    suffix: []const u8 = "",
     highlighted: bool = false,
 };
 
 fn line(self: *const Menu, index: usize) Line {
-    const games = self.listing.files.items;
+    const count = self.entryCount();
     return switch (index) {
-        title_line => .{ .text = self.folder.name },
+        title_line => .{ .text = self.title() },
         first_entry_line...first_entry_line + page_size - 1 => {
             const row = index - first_entry_line;
-            const game = self.first_visible + row;
-            if (game < games.len) return .{ .text = displayName(games[game]), .highlighted = game == self.selected };
+            const entry_index = self.first_visible + row;
+            if (entry_index < count) {
+                const highlighted = entry_index == self.selected;
+                return switch (self.entry(entry_index)) {
+                    .folder => |name| .{ .text = name, .suffix = "/", .highlighted = highlighted },
+                    .game => |name| .{ .text = name[0 .. name.len - game_extension.len], .highlighted = highlighted },
+                };
+            }
             if (row == 0 and !self.folder_failed) return .{ .text = "No .nes files in this folder" };
             return .{};
         },
-        bottom_line => .{
-            .text = self.error_message orelse if (games.len == 0) "" else "A: start  Left/Right: page",
-        },
+        bottom_line => .{ .text = self.error_message orelse self.hints() },
         else => .{},
+    };
+}
+
+fn hints(self: *const Menu) []const u8 {
+    const in_subfolder = self.inSubfolder();
+    if (self.entryCount() == 0) return if (in_subfolder) "B: up" else "";
+    return switch (self.entry(self.selected)) {
+        .folder => if (in_subfolder) "A: open  B: up  L/R: page" else "A: open  L/R: page",
+        .game => if (in_subfolder) "A: start  B: up  L/R: page" else "A: start  L/R: page",
     };
 }
 
@@ -167,7 +243,7 @@ pub fn draw(self: *const Menu, frontend: anytype) void {
     for (0..margin) |y| drawBlankScanline(frontend, y);
     for (0..line_count) |index| {
         const content = self.line(index);
-        const chars = printable(content.text);
+        const chars = printable(content.text, content.suffix);
         const colors = if (content.highlighted)
             .{ frontend.palette[white], background }
         else
@@ -195,16 +271,17 @@ fn drawBlankScanline(frontend: anytype, y: usize) void {
     frontend.endScanline(@intCast(y));
 }
 
-/// The start of the UTF-8 `text`, padded with spaces. Every character without a glyph, and every byte that is
-/// not valid UTF-8, becomes one `?`.
-fn printable(text: []const u8) [line_length]u8 {
+/// The start of the UTF-8 `text`, then the ASCII `suffix`, padded with spaces. Every character of `text` without a
+/// glyph, and every byte that is not valid UTF-8, becomes one `?`.
+fn printable(text: []const u8, suffix: []const u8) [line_length]u8 {
     var chars: [line_length]u8 = @splat(' ');
     var rest = text;
-    for (&chars) |*char| {
-        if (rest.len == 0) break;
-        char.* = if (font.isPrintable(rest[0])) rest[0] else '?';
+    var length: usize = 0;
+    while (rest.len > 0 and length < line_length - suffix.len) : (length += 1) {
+        chars[length] = if (font.isPrintable(rest[0])) rest[0] else '?';
         rest = rest[characterLength(rest)..];
     }
+    @memcpy(chars[length..][0..suffix.len], suffix);
     return chars;
 }
 

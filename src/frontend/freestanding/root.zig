@@ -15,7 +15,8 @@ fn discardLog(
 
 extern fn nestalgie_platform_poll_controller1() u8;
 extern fn nestalgie_platform_write_audio(samples: [*]const i16, sample_count: usize) void;
-/// Calls `nestalgie_add_file` with `listing` for every file of the folder. Returns false on failure.
+/// Calls `nestalgie_add_file` for every file and `nestalgie_add_folder` for every subfolder except
+/// `.` and `..`, with `listing`. Returns false on failure.
 extern fn nestalgie_platform_list_folder(path: [*]const u8, path_len: usize, listing: *nestalgie.FolderListing) bool;
 /// Returns a negative number on failure.
 extern fn nestalgie_platform_file_size(path: [*]const u8, path_len: usize) i32;
@@ -86,6 +87,12 @@ export fn nestalgie_run() void {
 /// Returns false when `listing` is out of memory.
 export fn nestalgie_add_file(listing: *nestalgie.FolderListing, name: [*]const u8, name_len: usize) bool {
     listing.addFile(name[0..name_len]) catch return false;
+    return true;
+}
+
+/// Returns false when `listing` is out of memory.
+export fn nestalgie_add_folder(listing: *nestalgie.FolderListing, name: [*]const u8, name_len: usize) bool {
+    listing.addFolder(name[0..name_len]) catch return false;
     return true;
 }
 
