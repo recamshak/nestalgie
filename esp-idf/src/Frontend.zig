@@ -7,6 +7,7 @@ const Audio = @import("Audio.zig");
 const Lcd = @import("Lcd.zig");
 const Profiler = @import("Profiler.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
+const Volume = @import("Volume.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -21,8 +22,8 @@ frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 last_log_us: i64,
 
-pub fn init() idf.Error!Self {
-    return .{ .lcd = try .init(), .audio = try .init(), .last_log_us = idf.c.esp_timer_get_time() };
+pub fn init(volume: Volume) idf.Error!Self {
+    return .{ .lcd = try .init(), .audio = try .init(volume), .last_log_us = idf.c.esp_timer_get_time() };
 }
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u16 {

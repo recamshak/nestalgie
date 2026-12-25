@@ -7,6 +7,7 @@ const Frontend = @import("Frontend.zig");
 const Lcd = @import("Lcd.zig");
 const Profiler = @import("Profiler.zig");
 const SdCard = @import("SdCard.zig");
+const Volume = @import("Volume.zig");
 const spi_bus = @import("spi_bus.zig");
 
 pub const std_options: std.Options = .{ .logFn = idf.log, .log_level = idf.log_level };
@@ -17,6 +18,7 @@ var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 
 const initial_brightness_percent = 50;
+const initial_volume_percent = 50;
 const sd_card_retry_ticks = idf.c.CONFIG_FREERTOS_HZ;
 
 export fn app_main() void {
@@ -24,7 +26,7 @@ export fn app_main() void {
     spi_bus.init(Lcd.max_transfer_bytes) catch |err| std.debug.panic("cannot start the SPI bus: {t}", .{err});
     const rom = waitForRom();
     if (Benchmark.enabled) Benchmark.run(rom);
-    frontend = Frontend.init() catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
+    frontend = Frontend.init(.init(initial_volume_percent)) catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
     nes.init(&frontend, cartridge, .{ .sample_rate = frontend.audio.sample_rate, .buffer = &frontend.audio.buffer });

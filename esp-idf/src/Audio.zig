@@ -3,6 +3,7 @@
 const std = @import("std");
 const idf = @import("idf.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
+const Volume = @import("Volume.zig");
 const c = idf.c;
 
 const Audio = @This();
@@ -19,6 +20,8 @@ channel: c.i2s_chan_handle_t,
 sample_rate: u32,
 /// The buffer the core fills.
 buffer: Buffer = undefined,
+/// Applies from the next `play`, so it can change while the game runs.
+volume: Volume,
 underruns_reported: u32 = 0,
 buffers_played: u32 = 0,
 
@@ -27,7 +30,7 @@ var underruns: std.atomic.Value(u32) = .init(0);
 /// DMA buffers sent, including silent ones. Only `onSent` writes it, from the I2S interrupt.
 var buffers_sent: std.atomic.Value(u32) = .init(0);
 
-pub fn init() idf.Error!Audio {
+pub fn init(volume: Volume) idf.Error!Audio {
     const channel_config: c.i2s_chan_config_t = .{
         .id = c.I2S_NUM_AUTO,
         .role = c.I2S_ROLE_MASTER,
@@ -72,11 +75,13 @@ pub fn init() idf.Error!Audio {
 
     try idf.check(c.i2s_channel_enable(channel));
     std.log.info("I2S plays at {d} Hz", .{sample_rate});
-    return .{ .channel = channel, .sample_rate = sample_rate };
+    return .{ .channel = channel, .sample_rate = sample_rate, .volume = volume };
 }
 
-/// Copies `samples` into a DMA buffer and blocks while all of them are queued, which paces the emulator.
-pub fn play(self: *Audio, samples: *const Buffer) void {
+/// Scales `samples` in place and copies them into a DMA buffer. Blocks while all DMA buffers are queued, which paces
+/// the emulator.
+pub fn play(self: *Audio, samples: *Buffer) void {
+    self.volume.apply(samples);
     var bytes_written: usize = 0;
     idf.check(c.i2s_channel_write(self.channel, samples, @sizeOf(Buffer), &bytes_written, c.portMAX_DELAY)) catch |err|
         std.debug.panic("cannot queue audio: {t}", .{err});

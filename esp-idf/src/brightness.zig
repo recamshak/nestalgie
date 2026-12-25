@@ -1,17 +1,16 @@
 //! Maps a brightness level in percent to the duty of the backlight PWM.
 const std = @import("std");
+const perceptual_curve = @import("perceptual_curve.zig");
 
 /// Keeps the picture visible at 0%.
 const lowest_duty = 0.05;
 
-/// Perceived lightness is roughly the cube root of luminance, so equal level steps look like equal brightness steps.
 pub fn pwmDuty(percent: u8, full_duty: u32) u32 {
     std.debug.assert(percent <= 100);
-    const lowest_lightness = comptime std.math.cbrt(@as(f32, lowest_duty));
+    const lowest_lightness = comptime perceptual_curve.toPerceived(lowest_duty);
     const dimming = @as(f32, @floatFromInt(100 - percent)) / 100;
     const lightness = 1 - (1 - lowest_lightness) * dimming;
-    const luminance = lightness * lightness * lightness;
-    return @intFromFloat(@ceil(luminance * @as(f32, @floatFromInt(full_duty))));
+    return @intFromFloat(@ceil(perceptual_curve.toPhysical(lightness) * @as(f32, @floatFromInt(full_duty))));
 }
 
 const test_full_duty = 1024;
