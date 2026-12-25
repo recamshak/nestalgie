@@ -6,24 +6,57 @@
 //! - `endScanline(*Frontend, y: u8) void` runs once scanline `y` is fully written.
 //!   Every visible scanline of a drawn frame, 0 to 239, gets one `beginScanline` and one `endScanline` in order.
 //! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
-//!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`.
-//!   A frontend paces `Nes.run` by blocking here while its audio queue is above its target fill level.
+//!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`
+//!   or `MainLoop.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
 //! - `fetchController1(*Frontend) Controller.Status` returns the controller 1 buttons.
-//! - `pollInput(*Frontend) LoopControl` runs before each frame of `Nes.run`.
-//! - `drawNextFrame(*Frontend) bool` runs before each frame of `Nes.run`, after `pollInput`.
+//! - `pollInput(*Frontend) LoopControl` runs before each frame of the main loop, `Nes.run` or `MainLoop.run`.
+//! - `drawNextFrame(*Frontend) bool` runs before each frame of the main loop, after `pollInput`.
 //!   Returning false skips drawing the frame, for example when emulation falls behind the audio clock.
 //!   A skipped frame gets no `beginScanline`, `endScanline` or `presentFrame`, but its audio and
 //!   everything the game can observe are the same as a drawn frame.
-//! - `presentFrame(*Frontend) void` runs after each drawn frame of `Nes.run`.
+//! - `presentFrame(*Frontend) void` runs after each drawn frame of the main loop.
+//!
+//! A frontend passed to `MainLoop` also provides two file operations:
+//!
+//! - `listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void` calls `listing.addFile` for
+//!   every file of a folder, in any order and without filtering.
+//! - `readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8` returns the contents of a file in
+//!   memory from `allocator`, which the caller frees.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const Controller = @import("./controller.zig");
 
 pub const LoopControl = enum { keep_running, stop };
 
 /// Whether a frame writes pixels into frontend memory.
 pub const FrameVideo = enum { draw, skip };
+
+/// File names of a folder, filled by `Frontend.listFolder`.
+pub const FolderListing = struct {
+    arena: std.heap.ArenaAllocator,
+    files: std.ArrayList([]const u8) = .empty,
+
+    pub fn init(allocator: Allocator) FolderListing {
+        return .{ .arena = .init(allocator) };
+    }
+
+    pub fn deinit(self: *FolderListing) void {
+        self.arena.deinit();
+    }
+
+    pub fn clear(self: *FolderListing) void {
+        self.files = .empty;
+        _ = self.arena.reset(.free_all);
+    }
+
+    /// Copies `name`, which has no folder part.
+    pub fn addFile(self: *FolderListing, name: []const u8) Allocator.Error!void {
+        const allocator = self.arena.allocator();
+        try self.files.append(allocator, try allocator.dupe(u8, name));
+    }
+};
 
 pub fn Color(comptime Frontend: type) type {
     if (!@hasDecl(Frontend, "beginScanline")) missing(Frontend, begin_scanline_signature);
@@ -56,6 +89,12 @@ pub fn assertValid(comptime Frontend: type) void {
         @compileError(@typeName(Frontend) ++ ".palette must be [64]" ++ @typeName(C) ++
             ", found " ++ @typeName(@FieldType(Frontend, "palette")));
     }
+}
+
+/// The core frontend declarations are checked by `assertValid`.
+pub fn assertReadsFiles(comptime Frontend: type) void {
+    expectFn(Frontend, "listFolder", fn (*Frontend, []const u8, *FolderListing) anyerror!void, "fn listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void");
+    expectFn(Frontend, "readFile", fn (*Frontend, []const u8, Allocator) anyerror![]u8, "fn readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8");
 }
 
 fn expectFn(comptime Frontend: type, comptime name: []const u8, comptime Expected: type, comptime signature: []const u8) void {

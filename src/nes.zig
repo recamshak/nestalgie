@@ -25,6 +25,9 @@ pub fn Nes(comptime Frontend: type) type {
         ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
         controller: Controller,
+        /// A disconnected controller 1 reads as having no button down. `MainLoop` uses this to hide the button that
+        /// started the game until it is released.
+        controller1_connected: bool = true,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
@@ -78,7 +81,7 @@ pub fn Nes(comptime Frontend: type) type {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
                     self.oam_dma_pending = true;
                 },
-                0x4016 => self.controller.latch(self.frontend.fetchController1()),
+                0x4016 => self.controller.latch(if (self.controller1_connected) self.frontend.fetchController1() else .{}),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
@@ -131,16 +134,19 @@ pub fn Nes(comptime Frontend: type) type {
             self.cpu.pc = (pc_hi << 8) | pc_lo;
         }
 
-        /// The main loop of every frontend. `Frontend.swapAudioBuffer` paces it,
+        /// The main loop of frontends that run a single game. `Frontend.swapAudioBuffer` paces it,
         /// and `Frontend.drawNextFrame` decides which frames are drawn.
         pub fn run(self: *Self) void {
-            while (self.frontend.pollInput() == .keep_running) {
-                if (self.frontend.drawNextFrame()) {
-                    self.run_one_frame(.draw);
-                    self.frontend.presentFrame();
-                } else {
-                    self.run_one_frame(.skip);
-                }
+            while (self.frontend.pollInput() == .keep_running) self.runFrontendFrame();
+        }
+
+        /// Runs one frame, drawn and presented only if the frontend is ready for it.
+        pub fn runFrontendFrame(self: *Self) void {
+            if (self.frontend.drawNextFrame()) {
+                self.run_one_frame(.draw);
+                self.frontend.presentFrame();
+            } else {
+                self.run_one_frame(.skip);
             }
         }
 

@@ -1,3 +1,4 @@
+const std = @import("std");
 const nestalgie = @import("nestalgie");
 const Display = @import("./display.zig");
 const Audio = @import("./audio.zig");
@@ -7,10 +8,14 @@ const c = @cImport({
 
 const Self = @This();
 
+/// Larger than any iNES image.
+const max_file_size: std.Io.Limit = .limited(8 * 1024 * 1024);
+
 palette: [64]u32 = Display.palette,
 display: Display = .{},
 audio: Audio = .{},
 keyboard_state: [*c]const bool = undefined,
+io: std.Io = undefined,
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u32 {
     return self.display.scanline(y);
@@ -41,6 +46,27 @@ pub fn drawNextFrame(_: *Self) bool {
 
 pub fn presentFrame(self: *Self) void {
     self.display.render();
+}
+
+/// Paths are relative to the working directory.
+pub fn listFolder(self: *Self, path: []const u8, listing: *nestalgie.FolderListing) anyerror!void {
+    const folder = try std.Io.Dir.cwd().openDir(self.io, path, .{ .iterate = true });
+    defer folder.close(self.io);
+    var entries = folder.iterate();
+    while (try entries.next(self.io)) |entry| {
+        const kind = switch (entry.kind) {
+            // Some file systems do not report the kind. An entry without a readable target counts as a file, so
+            // starting it shows an error.
+            .sym_link, .unknown => if (folder.statFile(self.io, entry.name, .{})) |stat| stat.kind else |_| .file,
+            else => entry.kind,
+        };
+        if (kind == .file) try listing.addFile(entry.name);
+    }
+}
+
+/// Paths are relative to the working directory.
+pub fn readFile(self: *Self, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, max_file_size);
 }
 
 pub fn fetchController1(self: *Self) nestalgie.Controller.Status {

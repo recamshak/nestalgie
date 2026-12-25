@@ -1,6 +1,6 @@
 //! Minimal frontend that proves the core builds without an operating system.
 //! The host supplies the `nestalgie_platform_*` functions. `nestalgie_platform_write_audio` blocks
-//! until the audio device has room, because it paces `nestalgie_run`.
+//! until the audio device has room, because it paces `nestalgie_run` and `nestalgie_run_menu`.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 
@@ -15,6 +15,12 @@ fn discardLog(
 
 extern fn nestalgie_platform_poll_controller1() u8;
 extern fn nestalgie_platform_write_audio(samples: [*]const i16, sample_count: usize) void;
+/// Calls `nestalgie_add_file` with `listing` for every file of the folder. Returns false on failure.
+extern fn nestalgie_platform_list_folder(path: [*]const u8, path_len: usize, listing: *nestalgie.FolderListing) bool;
+/// Returns a negative number on failure.
+extern fn nestalgie_platform_file_size(path: [*]const u8, path_len: usize) i32;
+/// Returns false unless it filled `contents`.
+extern fn nestalgie_platform_read_file(path: [*]const u8, path_len: usize, contents: [*]u8, contents_len: usize) bool;
 
 const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
@@ -47,11 +53,25 @@ const Frontend = struct {
     }
 
     pub fn presentFrame(_: *Frontend) void {}
+
+    pub fn listFolder(_: *Frontend, path: []const u8, listing: *nestalgie.FolderListing) anyerror!void {
+        if (!nestalgie_platform_list_folder(path.ptr, path.len, listing)) return error.UnreadableFolder;
+    }
+
+    pub fn readFile(_: *Frontend, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
+        const size = std.math.cast(usize, nestalgie_platform_file_size(path.ptr, path.len)) orelse return error.UnreadableFile;
+        const contents = try allocator.alloc(u8, size);
+        errdefer allocator.free(contents);
+        if (!nestalgie_platform_read_file(path.ptr, path.len, contents.ptr, size)) return error.UnreadableFile;
+        return contents;
+    }
 };
 
 var frontend: Frontend = .{};
 var cartridge_memory: nestalgie.Cartridge.Memory = .{};
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
+var heap: std.heap.FixedBufferAllocator = undefined;
+var main_loop: nestalgie.MainLoop(Frontend) = undefined;
 
 export fn nestalgie_load(rom: [*]const u8, rom_len: usize, sample_rate: u32) bool {
     const cartridge = nestalgie.Cartridge.load(rom[0..rom_len], &cartridge_memory) catch return false;
@@ -61,4 +81,21 @@ export fn nestalgie_load(rom: [*]const u8, rom_len: usize, sample_rate: u32) boo
 
 export fn nestalgie_run() void {
     nes.run();
+}
+
+/// Returns false when `listing` is out of memory.
+export fn nestalgie_add_file(listing: *nestalgie.FolderListing, name: [*]const u8, name_len: usize) bool {
+    listing.addFile(name[0..name_len]) catch return false;
+    return true;
+}
+
+/// Runs the menu and the games started from it. `memory` holds the file names and the ROM.
+export fn nestalgie_run_menu(memory: [*]u8, memory_len: usize, sample_rate: u32) void {
+    heap = .init(memory[0..memory_len]);
+    main_loop.init(&frontend, heap.allocator(), .{ .path = "/games", .name = "Games" }, .{
+        .sample_rate = sample_rate,
+        .buffer = &frontend.audio_buffer,
+    });
+    main_loop.openMenu();
+    main_loop.run();
 }

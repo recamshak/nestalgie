@@ -9,28 +9,41 @@ const c = @cImport({
 
 const allocator = std.heap.c_allocator;
 var frontend: Frontend = .{};
-var cartridge_memory: nestalgie.Cartridge.Memory = .{};
-var nes: nestalgie.Nes.Nes(Frontend) = undefined;
+var main_loop: nestalgie.MainLoop(Frontend) = undefined;
 
 pub const std_options: std.Options = .{ .log_level = .info };
 
 pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len > 2) std.process.fatal("usage: nestalgie [rom.nes]", .{});
+
+    frontend.io = init.io;
     frontend.display = try Display.init();
     defer frontend.display.deinit();
     frontend.keyboard_state = c.SDL_GetKeyboardState(0);
 
     try frontend.audio.init();
 
-    const filepath = std.mem.span(init.minimal.args.vector[1]);
-    const rom = try std.Io.Dir.cwd().readFileAlloc(init.io, filepath, allocator, std.Io.Limit.limited(512 * 1024));
-    defer allocator.free(rom);
-
-    nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory), .{
+    main_loop.init(&frontend, allocator, .{ .path = ".", .name = workingDirectoryName(init.io, arena) }, .{
         .sample_rate = Audio.sample_rate,
         .buffer = &frontend.audio.buffer,
     });
+    defer main_loop.deinit();
 
-    nes.run();
+    if (args.len == 2) {
+        main_loop.startGame(args[1]) catch |err| std.process.fatal("cannot start '{s}': {t}", .{ args[1], err });
+    } else {
+        main_loop.openMenu();
+    }
+    main_loop.run();
+}
+
+/// Falls back to the path in the root folder, and to a dot when the working directory was deleted.
+fn workingDirectoryName(io: std.Io, arena: std.mem.Allocator) []const u8 {
+    const path = std.process.currentPathAlloc(io, arena) catch return ".";
+    const name = std.fs.path.basename(path);
+    return if (name.len == 0) path else name;
 }
 
 test {

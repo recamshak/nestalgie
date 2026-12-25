@@ -6,6 +6,8 @@ pub const APU = @import("./apu.zig").APU;
 pub const AudioOutput = @import("./apu.zig").AudioOutput;
 pub const LoopControl = @import("./frontend.zig").LoopControl;
 pub const FrameVideo = @import("./frontend.zig").FrameVideo;
+pub const FolderListing = @import("./frontend.zig").FolderListing;
+pub const MainLoop = @import("./main_loop.zig").MainLoop;
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
@@ -18,6 +20,7 @@ test {
     _ = @import("./cartridge.zig");
     _ = @import("./ines.zig");
     _ = @import("./nes.zig");
+    _ = @import("./main_loop.zig");
     _ = @import("./apu.zig");
     _ = @import("./mapper/mmc3.zig");
     _ = @import("./apu/length_counter.zig");
