@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "nestalgie") (type "KiCad") (uri "${KIPRJMOD}/nestalgie.kicad_sym") (options "") (descr "Modules used by nestalgie"))
+)

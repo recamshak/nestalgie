@@ -1,0 +1,4 @@
+(fp_lib_table
+	(version 7)
+	(lib (name "nestalgie") (type "KiCad") (uri "${KIPRJMOD}/nestalgie.pretty") (options "") (descr "Modules used by nestalgie"))
+)
