@@ -6,6 +6,7 @@ const Benchmark = @import("Benchmark.zig");
 const Frontend = @import("Frontend.zig");
 const Lcd = @import("Lcd.zig");
 const Levels = @import("levels.zig").Levels;
+const Pad = @import("Pad.zig");
 const Profiler = @import("Profiler.zig");
 const SdCard = @import("SdCard.zig");
 const level_store = @import("level_store.zig");
@@ -19,6 +20,9 @@ var frontend: Frontend = undefined;
 var main_loop: nestalgie.MainLoop(Frontend) = undefined;
 
 const opens_menu_at_boot = @hasDecl(idf.c, "CONFIG_NESTALGIE_MENU_AT_BOOT");
+
+/// Above the event task of esp_hid, which gets the initial priority of the main task and is not pinned to core 1.
+const emulator_priority = 2;
 
 const sd_card_retry_ticks = idf.c.CONFIG_FREERTOS_HZ;
 
@@ -39,7 +43,12 @@ export fn app_main() void {
     });
     if (opens_menu_at_boot) main_loop.openMenu() else startFirstGame();
     if (Profiler.enabled) Profiler.start() catch |err| std.debug.panic("cannot start the profiler: {t}", .{err});
-    std.log.info("{d} bytes of internal heap free", .{idf.c.heap_caps_get_free_size(idf.c.MALLOC_CAP_INTERNAL)});
+    Pad.start() catch |err| std.log.err("cannot start Bluetooth, playing without a pad: {t}", .{err});
+    idf.c.vTaskPrioritySet(null, emulator_priority);
+    std.log.info("{d} bytes of internal heap free, {d} in the largest block", .{
+        idf.c.heap_caps_get_free_size(idf.c.MALLOC_CAP_INTERNAL),
+        idf.c.heap_caps_get_largest_free_block(idf.c.MALLOC_CAP_INTERNAL),
+    });
     frontend.start() catch |err| std.debug.panic("cannot start the audio: {t}", .{err});
     main_loop.run();
 }

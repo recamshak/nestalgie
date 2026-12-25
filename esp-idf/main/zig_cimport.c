@@ -17,6 +17,7 @@
 #undef __malloc_like_with_free
 #define __malloc_like_with_free(free, free_arg)
 #endif
+#include "ble_pad.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "driver/ledc.h"

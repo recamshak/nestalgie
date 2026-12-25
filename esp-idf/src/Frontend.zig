@@ -1,5 +1,5 @@
 //! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies and saves the touch
-//! controls, reads the SD card, and logs the emulation speed.
+//! controls, reads the pad and the SD card, and logs the emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -8,6 +8,7 @@ const Audio = @import("Audio.zig");
 const Backlight = @import("Backlight.zig");
 const Lcd = @import("Lcd.zig");
 const Levels = @import("levels.zig").Levels;
+const Pad = @import("Pad.zig");
 const Profiler = @import("Profiler.zig");
 const SavePolicy = @import("SavePolicy.zig");
 const SdCard = @import("SdCard.zig");
@@ -32,6 +33,8 @@ touch: Touch,
 controls: TouchControls,
 save_policy: SavePolicy,
 skip_policy: SkipPolicy = .{},
+/// Null while no pad is connected.
+controller1: ?nestalgie.Controller.Status = null,
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
 /// Set by `start`.
@@ -74,8 +77,8 @@ pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
     return filled;
 }
 
-pub fn fetchController1(_: *Self) ?nestalgie.Controller.Status {
-    return .{};
+pub fn fetchController1(self: *Self) ?nestalgie.Controller.Status {
+    return self.controller1;
 }
 
 pub fn pollInput(self: *Self) nestalgie.LoopControl {
@@ -96,6 +99,7 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     if (Profiler.enabled) Profiler.printFullBatch();
     self.applyTouch() catch |err| std.debug.panic("cannot apply the touch input: {t}", .{err});
     self.saveSettledLevels(now_us);
+    self.controller1 = Pad.poll();
     return .keep_running;
 }
 

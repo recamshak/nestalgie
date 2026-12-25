@@ -33,8 +33,7 @@ menu "Nestalgie game menu"
         depends on !NESTALGIE_BENCHMARK
         default n
         help
-            Opens the menu in the root folder of the SD card instead of starting its first file. The
-            board has no controller input yet, so this only checks the listing and the drawing.
+            Opens the menu in the root folder of the SD card instead of starting its first file.
 
 endmenu
 

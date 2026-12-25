@@ -44,6 +44,31 @@ The firmware saves both levels in the `nvs` partition shortly after a drag and r
 2. Drag horizontally. Enable "Swap X and Y" if the raw Y value changes, and disable it if the raw X value changes.
 3. Enable "Mirror X" if the horizontal raw value decreases when dragging right, and "Mirror Y" if the vertical raw value decreases when dragging down.
 
+## Pad
+
+The firmware supports the 8BitDo Ultimate 3C+ Wireless Controller over Bluetooth LE as controller 1. Other devices are ignored. The XIAO ESP32S3 needs its antenna attached.
+
+To pair the pad:
+
+1. Move its mode switch to BT and press Home.
+2. Hold its pair button for 3 seconds until the status LED blinks rapidly. The board needs no action, as long as no other pad is connected to it.
+
+The pad reconnects on its own after the board restarts, and when Home turns the pad on again. The firmware remembers the last three pairings and forgets the oldest one when a new one needs the space. A pad that is paired again counts as a new one. `idf.py -C esp-idf erase-flash` removes all pairings.
+
+| Pad | NES |
+| --- | --- |
+| A, Y | A |
+| B, X | B |
+| Minus | Select |
+| Plus | Start |
+| D-pad, left stick | D-pad |
+
+The left stick is ignored while the D-pad is pressed. Minus and Plus together open the menu and resume the game. **Do not hold Minus and Plus for 5 seconds. This changes the dead zone setting of the pad.**
+
+Losing the pad during a game opens the menu. It takes the firmware about 4 seconds to notice that the pad was turned off or is out of range.
+
+`components/ble_pad` finds, pairs and connects the pad, and `src/pad_model.zig` decodes its reports. Without `CONFIG_BT_ENABLED`, the firmware builds without Bluetooth and never has a controller.
+
 ## Game
 
 The SD card needs a FAT32 volume in its first partition. The firmware starts the first file of the root folder in directory order, which is usually the order in which the files were copied. While no game can be started from the card, the firmware logs the error on the console and tries again every second, so a card can be inserted at any time.
@@ -52,14 +77,14 @@ The SD card needs a FAT32 volume in its first partition. The firmware starts the
 
 ### Menu
 
-The board has no controller input yet, so the firmware does not open the game menu by default. "Open the game menu at boot" under "Nestalgie game menu" opens it instead of starting the first file, to check the listing and the drawing on the LCD. The starting folder of the menu is the root of the SD card. A separate build directory leaves `build/` and `sdkconfig` untouched. In `esp-idf`:
+Minus and Plus on the pad open the menu during a game. "Open the game menu at boot" under "Nestalgie game menu" opens it instead of starting the first file. The starting folder of the menu is the root of the SD card. A separate build directory leaves `build/` and `sdkconfig` untouched. In `esp-idf`:
 
 ```sh
 idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig menuconfig
 idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig build flash monitor
 ```
 
-A missing or unreadable card shows an error in the menu. Reading the card again takes a restart until there is a controller.
+A missing or unreadable card shows an error in the menu, and A reads the card again.
 
 File names are read as UTF-8. An existing `sdkconfig` needs "API character encoding" under "Component config", "FAT Filesystem support" set to "API uses UTF-8 encoding". Without it, files with characters outside code page 437 in their name are listed by their 8.3 name.
 
