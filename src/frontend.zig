@@ -35,23 +35,26 @@ pub const LoopControl = enum { keep_running, stop };
 pub const FrameVideo = enum { draw, skip };
 
 /// Names of the files and subfolders of a folder, filled by `Frontend.listFolder`.
+/// Every name is its own allocation. `std.heap.ArenaAllocator` updates its memory with atomic instructions, which the
+/// ESP32-S3 does not support in PSRAM.
 pub const FolderListing = struct {
-    arena: std.heap.ArenaAllocator,
+    allocator: Allocator,
     files: std.ArrayList([]const u8) = .empty,
     folders: std.ArrayList([]const u8) = .empty,
 
     pub fn init(allocator: Allocator) FolderListing {
-        return .{ .arena = .init(allocator) };
+        return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *FolderListing) void {
-        self.arena.deinit();
+        self.clear();
     }
 
     pub fn clear(self: *FolderListing) void {
-        self.files = .empty;
-        self.folders = .empty;
-        _ = self.arena.reset(.free_all);
+        for ([_]*std.ArrayList([]const u8){ &self.files, &self.folders }) |names| {
+            for (names.items) |name| self.allocator.free(name);
+            names.clearAndFree(self.allocator);
+        }
     }
 
     /// Copies `name`, which has no folder part.
@@ -64,9 +67,24 @@ pub const FolderListing = struct {
         try self.addName(&self.folders, name);
     }
 
+    /// Removes the files whose name does not match.
+    pub fn filterFiles(self: *FolderListing, comptime matches: fn (name: []const u8) bool) void {
+        var kept_count: usize = 0;
+        for (self.files.items) |name| {
+            if (matches(name)) {
+                self.files.items[kept_count] = name;
+                kept_count += 1;
+            } else {
+                self.allocator.free(name);
+            }
+        }
+        self.files.shrinkRetainingCapacity(kept_count);
+    }
+
     fn addName(self: *FolderListing, names: *std.ArrayList([]const u8), name: []const u8) Allocator.Error!void {
-        const allocator = self.arena.allocator();
-        try names.append(allocator, try allocator.dupe(u8, name));
+        const copy = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(copy);
+        try names.append(self.allocator, copy);
     }
 };
 

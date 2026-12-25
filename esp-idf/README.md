@@ -13,7 +13,7 @@ idf.py -C esp-idf build flash monitor
 
 `-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
 
-`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin, orientation and swipe sensitivities under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
+`idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the menu at boot under "Nestalgie game menu", the touch CS pin, orientation and swipe sensitivities under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock and the band height under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
 An existing `sdkconfig` or `build-profile/sdkconfig` takes precedence over `sdkconfig.defaults`. Apply a changed default to it with `menuconfig`, or delete the file to regenerate it from the defaults and lose local settings. Such a file keeps its pins and its console until it is updated. The wiring below needs "ST7789 RST GPIO" set to -1 and "Channel for console output" set to "USB Serial/JTAG Controller".
 
@@ -46,7 +46,22 @@ The firmware saves both levels in the `nvs` partition shortly after a drag and r
 
 ## Game
 
-The SD card needs a FAT32 volume with an iNES file in its root directory, in the first partition of the card. The firmware runs the first file in directory order, which is usually the order in which the files were copied. `src/SdCard.zig` reads it into PSRAM. While no file can be read, the firmware logs the error on the console and tries again every second, so a card can be inserted at any time. An unsupported file logs the error and restarts the chip.
+The SD card needs a FAT32 volume in its first partition. The firmware starts the first file of the root folder in directory order, which is usually the order in which the files were copied. While no game can be started from the card, the firmware logs the error on the console and tries again every second, so a card can be inserted at any time.
+
+`src/SdCard.zig` mounts the card only while it lists a folder or reads a file, and once at boot before the LCD uses the shared bus. ROMs and file names are held in PSRAM.
+
+### Menu
+
+The board has no controller input yet, so the firmware does not open the game menu by default. "Open the game menu at boot" under "Nestalgie game menu" opens it instead of starting the first file, to check the listing and the drawing on the LCD. The starting folder of the menu is the root of the SD card. A separate build directory leaves `build/` and `sdkconfig` untouched. In `esp-idf`:
+
+```sh
+idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig menuconfig
+idf.py -B build-menu -DSDKCONFIG=build-menu/sdkconfig build flash monitor
+```
+
+A missing or unreadable card shows an error in the menu. Reading the card again takes a restart until there is a controller.
+
+File names are read as UTF-8. An existing `sdkconfig` needs "API character encoding" under "Component config", "FAT Filesystem support" set to "API uses UTF-8 encoding". Without it, files with characters outside code page 437 in their name are listed by their 8.3 name.
 
 ## Test
 

@@ -29,6 +29,7 @@ var underruns: std.atomic.Value(u32) = .init(0);
 /// DMA buffers sent, including silent ones. Only `onSent` writes it, from the I2S interrupt.
 var buffers_sent: std.atomic.Value(u32) = .init(0);
 
+/// Sets up the channel, which stays silent until `start`.
 pub fn init(volume: Volume) idf.Error!Audio {
     const channel_config: c.i2s_chan_config_t = .{
         .id = c.I2S_NUM_AUTO,
@@ -72,9 +73,13 @@ pub fn init(volume: Volume) idf.Error!Audio {
     // and BCLK divides it by an integer, so the sample rate follows from `mclk_hz` alone.
     const sample_rate: u32 = (info.mclk_hz + mclk_multiple / 2) / mclk_multiple;
 
-    try idf.check(c.i2s_channel_enable(channel));
     std.log.info("I2S plays at {d} Hz", .{sample_rate});
     return .{ .channel = channel, .sample_rate = sample_rate, .volume = volume };
+}
+
+/// Must run right before the first `play`, because the DMA queue drains from here on.
+pub fn start(self: *const Audio) idf.Error!void {
+    try idf.check(c.i2s_channel_enable(self.channel));
 }
 
 /// Scales `samples` in place and copies them into a DMA buffer. Blocks while all DMA buffers are queued, which paces

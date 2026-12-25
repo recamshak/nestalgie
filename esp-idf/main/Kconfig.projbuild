@@ -26,6 +26,18 @@ menu "Nestalgie SD card"
 
 endmenu
 
+menu "Nestalgie game menu"
+
+    config NESTALGIE_MENU_AT_BOOT
+        bool "Open the game menu at boot"
+        depends on !NESTALGIE_BENCHMARK
+        default n
+        help
+            Opens the menu in the root folder of the SD card instead of starting its first file. The
+            board has no controller input yet, so this only checks the listing and the drawing.
+
+endmenu
+
 menu "Nestalgie LCD"
 
     config NESTALGIE_LCD_PIN_CS

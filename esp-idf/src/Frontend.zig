@@ -1,5 +1,5 @@
 //! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies and saves the touch
-//! controls, and logs the emulation speed.
+//! controls, reads the SD card, and logs the emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -10,6 +10,7 @@ const Lcd = @import("Lcd.zig");
 const Levels = @import("levels.zig").Levels;
 const Profiler = @import("Profiler.zig");
 const SavePolicy = @import("SavePolicy.zig");
+const SdCard = @import("SdCard.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
 const Touch = @import("Touch.zig");
 const TouchControls = @import("TouchControls.zig");
@@ -31,7 +32,8 @@ save_policy: SavePolicy,
 skip_policy: SkipPolicy = .{},
 frames_since_log: u32 = 0,
 drawn_frames_since_log: u32 = 0,
-last_log_us: i64,
+/// Set by `start`.
+last_log_us: i64 = undefined,
 
 /// The backlight already has the brightness of `levels`.
 pub fn init(levels: Levels) idf.Error!Self {
@@ -46,8 +48,14 @@ pub fn init(levels: Levels) idf.Error!Self {
             .volume_sensitivity = volume_sensitivity,
         },
         .save_policy = .init(levels),
-        .last_log_us = idf.c.esp_timer_get_time(),
     };
+}
+
+/// Starts the audio and the speed measurement. Reading the SD card between this and the main loop would count as audio
+/// underruns and make the first frames skip.
+pub fn start(self: *Self) idf.Error!void {
+    try self.audio.start();
+    self.last_log_us = idf.c.esp_timer_get_time();
 }
 
 pub fn beginScanline(self: *Self, y: u8) *[256]u16 {
@@ -118,6 +126,14 @@ pub fn drawNextFrame(self: *Self) bool {
 
 pub fn presentFrame(self: *Self) void {
     self.drawn_frames_since_log += 1;
+}
+
+pub fn listFolder(_: *Self, path: []const u8, listing: *nestalgie.FolderListing) anyerror!void {
+    return SdCard.listFolder(path, listing);
+}
+
+pub fn readFile(_: *Self, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
+    return SdCard.readFile(path, allocator);
 }
 
 fn framesPerSecond(frames: u32, elapsed_us: i64) f32 {

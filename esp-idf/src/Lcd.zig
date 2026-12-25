@@ -13,6 +13,9 @@ const Bands = band_buffers.BandBuffers(c.CONFIG_NESTALGIE_LCD_BAND_HEIGHT);
 const panel_width = 320;
 const picture_x = (panel_width - band_buffers.width) / 2;
 
+/// Narrower than one scanline, so that a band buffer of any height holds at least one row of a strip.
+const clear_strip_width = 32;
+
 /// The ST7789 datasheet requires 120 ms between a reset in sleep mode, its state after power-on, and the Sleep Out
 /// command that starts `esp_lcd_panel_init`. `esp_lcd_panel_reset` waits 20 ms at most.
 const sleep_out_delay_ticks = c.CONFIG_FREERTOS_HZ * 120 / 1000;
@@ -28,7 +31,7 @@ var transfers_queued: u32 = 0;
 /// Color transfers the SPI driver finished. Only `onColorTransferDone` writes it, from the SPI interrupt.
 var transfers_completed: std.atomic.Value(u32) = .init(0);
 
-/// Sets up the panel, clears the columns beside the picture and allocates the band buffers.
+/// Sets up the panel, clears it and allocates the band buffers.
 /// `spi_bus.init` must run first.
 pub fn init() idf.Error!Lcd {
     const io_config: idf.LcdPanelIoSpiConfig = .{
@@ -59,7 +62,7 @@ pub fn init() idf.Error!Lcd {
     try idf.check(c.esp_lcd_panel_mirror(panel, false, true));
 
     const lcd: Lcd = .{ .panel = panel, .bands = .init(.{ try allocateBandBuffer(), try allocateBandBuffer() }) };
-    try lcd.clearSideColumns(lcd.bands.buffers[0]);
+    try lcd.clear(lcd.bands.buffers[0]);
     try idf.check(c.esp_lcd_panel_disp_on_off(panel, true));
     return lcd;
 }
@@ -69,16 +72,18 @@ fn allocateBandBuffer() idf.Error!*Bands.Buffer {
     return @ptrCast(@alignCast(memory));
 }
 
-/// Sends black from `scratch` to both columns beside the picture.
-fn clearSideColumns(self: Lcd, scratch: *Bands.Buffer) idf.Error!void {
+/// Sends black from `scratch` to the whole panel. The picture never covers the columns beside it, and the rest
+/// would show noise until the first frame, which can take long without an SD card.
+fn clear(self: Lcd, scratch: *Bands.Buffer) idf.Error!void {
     const black: []u16 = std.mem.bytesAsSlice(u16, std.mem.asBytes(scratch));
     @memset(black, 0);
-    const rows_per_transfer = black.len / picture_x;
-    for ([_]c_int{ 0, picture_x + band_buffers.width }) |x_start| {
+    const rows_per_transfer = black.len / clear_strip_width;
+    for (0..panel_width / clear_strip_width) |strip| {
+        const x_start: c_int = @intCast(strip * clear_strip_width);
         var y_start: usize = 0;
         while (y_start < band_buffers.height) : (y_start += rows_per_transfer) {
             const y_end = @min(y_start + rows_per_transfer, band_buffers.height);
-            try self.draw(x_start, y_start, x_start + picture_x, y_end, black.ptr);
+            try self.draw(x_start, y_start, x_start + clear_strip_width, y_end, black.ptr);
         }
     }
     while (transfersInFlight() != 0) std.atomic.spinLoopHint();

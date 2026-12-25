@@ -1,7 +1,10 @@
 //! Read-only FAT volume of an SD card on the shared SPI bus.
 //! FatFs mounts the first FAT partition of a card with an MBR, or a volume without a partition table. IDF builds FatFs without GPT
 //! support, so on a GPT card the disk driver of this file presents the first partition as the whole disk.
+//! Every operation mounts the card and unmounts it again. This leaves the SPI bus to the LCD and the touch controller, frees the
+//! memory of the file system, and picks up a card inserted later.
 const std = @import("std");
+const nestalgie = @import("nestalgie");
 const gpt = @import("gpt.zig");
 const idf = @import("idf.zig");
 const spi_bus = @import("spi_bus.zig");
@@ -12,6 +15,9 @@ const SdCard = @This();
 const drive_number = 0;
 const drive_path = std.fmt.comptimePrint("{d}:", .{drive_number});
 
+/// Paths are UTF-8 with `CONFIG_FATFS_API_ENCODING_UTF_8`.
+pub const root_path = drive_path;
+
 const FatError = error{ NoFatVolume, FatFsFailure };
 
 device: c.sdspi_dev_handle_t,
@@ -21,8 +27,89 @@ var card: idf.SdmmcCard = undefined;
 var first_sector: u32 = 0;
 var volume: c.FATFS = .{};
 
-/// `spi_bus.init` must run first.
-pub fn mount() !SdCard {
+/// A card starts in SD mode, in which it can respond to the traffic of other devices, and leaves it when it is first mounted.
+/// This must run after `spi_bus.init` and before any other device uses the bus.
+pub fn enterSpiMode() !void {
+    const sd_card: SdCard = try .mount();
+    sd_card.unmount();
+}
+
+/// Returns the path of the first file of the root folder, in directory order. The caller frees it.
+pub fn firstFile(allocator: std.mem.Allocator) ![]u8 {
+    const sd_card: SdCard = try .mount();
+    defer sd_card.unmount();
+    var folder: Folder = undefined;
+    try folder.open(root_path);
+    defer folder.close();
+    while (try folder.next()) |entry| {
+        if (!entry.is_folder) return std.mem.concat(allocator, u8, &.{ root_path, "/", entry.name });
+    }
+    return error.NoFile;
+}
+
+/// Implements `listFolder` of the frontend contract.
+pub fn listFolder(path: []const u8, listing: *nestalgie.FolderListing) !void {
+    const path_z = try listing.allocator.dupeZ(u8, path);
+    defer listing.allocator.free(path_z);
+    const sd_card: SdCard = try .mount();
+    defer sd_card.unmount();
+    var folder: Folder = undefined;
+    try folder.open(path_z);
+    defer folder.close();
+    while (try folder.next()) |entry| {
+        if (entry.is_folder) try listing.addFolder(entry.name) else try listing.addFile(entry.name);
+    }
+}
+
+/// Implements `readFile` of the frontend contract.
+pub fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]u8 {
+    const path_z = try allocator.dupeZ(u8, path);
+    defer allocator.free(path_z);
+    const sd_card: SdCard = try .mount();
+    defer sd_card.unmount();
+
+    // `f_open` allocates the sector buffer only when `buf` is null.
+    var file: c.FIL = .{};
+    try checkFat(c.f_open(&file, path_z, c.FA_READ));
+    defer _ = c.f_close(&file);
+    const contents = try allocator.alloc(u8, file.obj.objsize);
+    errdefer allocator.free(contents);
+    std.log.info("reading {s} from the SD card, {d} bytes", .{ path, contents.len });
+    var bytes_read: c.UINT = 0;
+    try checkFat(c.f_read(&file, contents.ptr, contents.len, &bytes_read));
+    if (bytes_read != contents.len) return error.TruncatedFile;
+    return contents;
+}
+
+/// Must not move while open, because the names point into it.
+const Folder = struct {
+    const Entry = struct {
+        /// Valid until the next call of `next`.
+        name: []const u8,
+        is_folder: bool,
+    };
+
+    directory: c.FF_DIR,
+    info: c.FILINFO,
+
+    fn open(self: *Folder, path: [*:0]const u8) FatError!void {
+        try checkFat(c.f_opendir(&self.directory, path));
+    }
+
+    fn close(self: *Folder) void {
+        _ = c.f_closedir(&self.directory);
+    }
+
+    /// Never returns `.` and `..`, which FatFs leaves out.
+    fn next(self: *Folder) FatError!?Entry {
+        try checkFat(c.f_readdir(&self.directory, &self.info));
+        const name = std.mem.sliceTo(&self.info.fname, 0);
+        if (name.len == 0) return null;
+        return .{ .name = @ptrCast(name), .is_folder = self.info.fattrib & c.AM_DIR != 0 };
+    }
+};
+
+fn mount() !SdCard {
     const device_config: c.sdspi_device_config_t = .{
         .host_id = spi_bus.host,
         .gpio_cs = c.CONFIG_NESTALGIE_SD_PIN_CS,
@@ -47,48 +134,17 @@ pub fn mount() !SdCard {
     return .{ .device = device };
 }
 
-pub fn unmount(self: SdCard) !void {
-    try checkFat(c.f_mount(null, drive_path, 0));
+/// Only logs a failure, because the result of the operation is still valid. The next mount fails if the card is still in use.
+fn unmount(self: SdCard) void {
+    checkFat(c.f_mount(null, drive_path, 0)) catch |err| std.log.err("cannot unmount the SD card: {t}", .{err});
     c.ff_diskio_register(drive_number, null);
-    try removeDevice(self.device);
+    removeDevice(self.device) catch |err| std.log.err("cannot release the SD card: {t}", .{err});
 }
 
 fn removeDevice(device: c.sdspi_dev_handle_t) idf.Error!void {
     try idf.check(c.sdspi_host_remove_device(device));
     // The SDSPI driver leaves the line floating, and a selected card would react to the LCD traffic.
     try spi_bus.deselect(c.CONFIG_NESTALGIE_SD_PIN_CS);
-}
-
-/// Reads the first file of the root directory, in directory order, into PSRAM. The caller owns the memory and
-/// frees it with `heap_caps_free`.
-pub fn readFirstFile(_: SdCard) ![]u8 {
-    var directory: c.FF_DIR = undefined;
-    try checkFat(c.f_opendir(&directory, drive_path));
-    defer _ = c.f_closedir(&directory);
-
-    var entry: c.FILINFO = undefined;
-    while (true) {
-        try checkFat(c.f_readdir(&directory, &entry));
-        if (entry.fname[0] == 0) return error.NoFile;
-        if (entry.fattrib & c.AM_DIR == 0) return readFile(@ptrCast(&entry.fname), entry.fsize);
-    }
-}
-
-fn readFile(name: [*:0]const u8, size: usize) ![]u8 {
-    if (size == 0) return error.EmptyFile;
-    std.log.info("reading {s} from the SD card, {d} bytes", .{ name, size });
-    // `f_open` allocates the sector buffer only when `buf` is null.
-    var file: c.FIL = .{};
-    // The first volume is the default drive, so a bare name is a path in its root directory.
-    try checkFat(c.f_open(&file, name, c.FA_READ));
-    defer _ = c.f_close(&file);
-
-    const memory: [*]u8 = @ptrCast(c.heap_caps_malloc(size, c.MALLOC_CAP_SPIRAM) orelse return error.OutOfMemory);
-    errdefer c.heap_caps_free(memory);
-    var bytes_read: c.UINT = 0;
-    try checkFat(c.f_read(&file, memory, size, &bytes_read));
-    if (bytes_read != size) return error.TruncatedFile;
-    return memory[0..size];
 }
 
 /// Mirrors `SDSPI_HOST_DEFAULT`, which translate-c cannot translate.

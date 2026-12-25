@@ -93,7 +93,7 @@ pub fn load(self: *Menu, frontend: anytype) void {
         self.error_message = if (self.inSubfolder()) "Cannot read  A: retry  B: up" else "Cannot read folder  A: retry";
         return;
     };
-    self.keepGames();
+    self.listing.filterFiles(isGame);
     std.mem.sort([]const u8, self.listing.folders.items, @as(usize, 0), isListedBefore);
     std.mem.sort([]const u8, self.listing.files.items, game_extension.len, isListedBefore);
 }
@@ -187,15 +187,8 @@ fn entry(self: *const Menu, index: usize) Entry {
     return .{ .game = self.listing.files.items[index - folders.len] };
 }
 
-fn keepGames(self: *Menu) void {
-    const files = &self.listing.files;
-    var game_count: usize = 0;
-    for (files.items) |name| {
-        if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(name), game_extension)) continue;
-        files.items[game_count] = name;
-        game_count += 1;
-    }
-    files.shrinkRetainingCapacity(game_count);
+fn isGame(file_name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(file_name), game_extension);
 }
 
 /// Ignores the last `extension_length` bytes, which are not displayed.
