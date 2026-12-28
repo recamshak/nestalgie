@@ -3,6 +3,7 @@ const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig");
+const AudioOutput = @import("./audio_output.zig").AudioOutput;
 
 const FrameCtrlPayload = packed struct(u8) {
     _padding: u6 = 0,
@@ -27,12 +28,6 @@ const SequencerMode = enum(u1) {
 };
 
 const cpu_clock_hz: u32 = 1_789_773;
-
-/// The frontend's audio sample rate and the first buffer the APU fills.
-pub const AudioOutput = struct {
-    sample_rate: u32,
-    buffer: []i16,
-};
 
 /// Scale of the mixer tables. The unscaled `pulse_table[30] + tnd_table[202]` is about 1.0.
 const mixer_full_scale = 32767.0;
@@ -150,14 +145,13 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         cpu: *Cpu,
         /// Memory the DMC fetches its sample bytes from.
         bus: *Bus,
-        frontend: *Frontend,
+        audio: *AudioOutput(Frontend),
         /// CPU cycle the APU has run up to.
         elapsed_cycles: u64 = 0,
         /// CPU cycle of the next sample or frame sequencer step.
         next_event_cycle: u64 = 0,
 
-        sample_rate: u32,
-        /// `sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
+        /// `audio.sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
         sample_phase: u32 = 0,
         sample_window_cycles: u32,
         /// CPU cycle at which the current sample window ends and its sample is emitted.
@@ -165,23 +159,18 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         /// Sums over the current sample window of the `pulse_table` index and the `tnd_table` index.
         pulse_index_sum: u32 = 0,
         tnd_index_sum: u32 = 0,
-        audio_buffer: []i16,
-        audio_buffer_fill: usize = 0,
         dc_blocker: DcBlocker = .{ .previous_input = 0 },
 
-        pub fn init(cpu: *Cpu, bus: *Bus, frontend: *Frontend, audio: AudioOutput) Self {
-            std.debug.assert(audio.buffer.len > 0);
-            std.debug.assert(audio.sample_rate > 0 and audio.sample_rate < cpu_clock_hz);
+        pub fn init(cpu: *Cpu, bus: *Bus, audio: *AudioOutput(Frontend)) Self {
+            std.debug.assert(audio.sample_rate < cpu_clock_hz);
             const first_window_cycles = std.math.divCeil(u32, cpu_clock_hz, audio.sample_rate) catch unreachable;
             std.debug.assert(first_window_cycles <= max_sample_window_cycles);
             var self: Self = .{
                 .cpu = cpu,
-                .frontend = frontend,
                 .bus = bus,
-                .sample_rate = audio.sample_rate,
+                .audio = audio,
                 .sample_window_cycles = first_window_cycles,
                 .sample_window_end = first_window_cycles,
-                .audio_buffer = audio.buffer,
             };
             self.scheduleNextEvent();
             // Priming the filter with the power-up level keeps a silent APU at exactly 0.
@@ -317,17 +306,12 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             const sample = mix(self.pulse_index_sum, self.tnd_index_sum, self.sample_window_cycles);
             self.pulse_index_sum = 0;
             self.tnd_index_sum = 0;
-            self.audio_buffer[self.audio_buffer_fill] = self.dc_blocker.filter(sample);
-            self.audio_buffer_fill += 1;
-            if (self.audio_buffer_fill == self.audio_buffer.len) {
-                self.audio_buffer = self.frontend.swapAudioBuffer(self.audio_buffer);
-                self.audio_buffer_fill = 0;
-                std.debug.assert(self.audio_buffer.len > 0);
-            }
+            self.audio.write(self.dc_blocker.filter(sample));
 
+            const sample_rate = self.audio.sample_rate;
             // A sample is due at the first cycle where `sample_rate × cycles` reaches `cpu_clock_hz × samples`.
-            self.sample_phase = self.sample_phase + self.sample_window_cycles * self.sample_rate - cpu_clock_hz;
-            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, self.sample_rate) catch unreachable;
+            self.sample_phase = self.sample_phase + self.sample_window_cycles * sample_rate - cpu_clock_hz;
+            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, sample_rate) catch unreachable;
             self.sample_window_end += self.sample_window_cycles;
         }
 
@@ -431,8 +415,9 @@ fn sampleWithVolumeCutAt(cut_offset: u32) !i16 {
 
     apu.writeRegister(window_start + cut_offset, 0x4000, 0xD0); // constant volume 0
     apu.catchUp(window_end);
-    try std.testing.expectEqual(2, apu.audio_buffer_fill);
-    return apu.audio_buffer[1];
+    const samples = system.audio.pendingSamples();
+    try std.testing.expectEqual(2, samples.len);
+    return samples[1];
 }
 
 test "a register write in the middle of a sample window takes effect at the cycle it was written" {
@@ -607,8 +592,9 @@ fn sampleWithDmcLevelAt(write_offset: u32, level: u8) !i16 {
 
     apu.writeRegister(window_start + write_offset, 0x4011, level);
     apu.catchUp(window_end);
-    try std.testing.expectEqual(2, apu.audio_buffer_fill);
-    return apu.audio_buffer[1];
+    const samples = system.audio.pendingSamples();
+    try std.testing.expectEqual(2, samples.len);
+    return samples[1];
 }
 
 test "a $4011 write in the middle of a sample window changes that sample in proportion to when it happens" {

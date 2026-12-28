@@ -6,8 +6,8 @@
 //! - `endScanline(*Frontend, y: u8) void` runs once scanline `y` is fully written.
 //!   Every scanline of a drawn frame in `visible_scanline_range` gets one `beginScanline` and one `endScanline` in order.
 //! - `swapAudioBuffer(*Frontend, filled: []i16) []i16` receives a full audio buffer and returns the
-//!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`
-//!   or `MainLoop.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
+//!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to
+//!   `AudioOutput.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
 //! - `fetchController1(*Frontend) ?Controller.Status` returns the controller 1 buttons, or null while no controller is
 //!   connected. The main loop calls it once per frame, after `pollInput` and before `drawNextFrame`. The buttons that
 //!   reach the game stay the same for the whole frame.

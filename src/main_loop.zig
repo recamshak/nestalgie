@@ -1,6 +1,6 @@
 //! The main loop of frontends that can read files. It switches between the menu and the game.
 const std = @import("std");
-const AudioOutput = @import("./apu.zig").AudioOutput;
+const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
@@ -19,9 +19,8 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         frontend: *Frontend,
         allocator: std.mem.Allocator,
-        audio: AudioOutput,
-        /// Samples already in `audio.buffer` while the menu is open. While a game runs, its APU tracks both.
-        audio_buffer_fill: usize = 0,
+        /// Written by the menu and by the game, which keeps a pointer to it.
+        audio: AudioOutput(Frontend),
         screen: Screen = .menu,
         menu: Menu,
         /// Hides the buttons from the menu and the game after a switch between them or a disconnection of the
@@ -35,7 +34,7 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the file
         /// names and the ROM, or two ROMs while a game replaces another. Call `openMenu` or `startGame` before `run`.
-        pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput) void {
+        pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput(Frontend)) void {
             self.* = .{
                 .frontend = frontend,
                 .allocator = allocator,
@@ -51,19 +50,8 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         /// Opens the menu in the starting folder. A running game is frozen.
         pub fn openMenu(self: *Self) void {
-            if (self.screen == .game) {
-                // The silence follows the samples the game has already written.
-                self.audio.buffer = self.nes.apu.audio_buffer;
-                self.audio_buffer_fill = self.nes.apu.audio_buffer_fill;
-            }
             self.menu.open(self.frontend, self.isGameLoaded());
             self.switchTo(.menu);
-        }
-
-        fn resumeGame(self: *Self) void {
-            self.nes.apu.audio_buffer = self.audio.buffer;
-            self.nes.apu.audio_buffer_fill = self.audio_buffer_fill;
-            self.switchTo(.game);
         }
 
         fn switchTo(self: *Self, screen: Screen) void {
@@ -86,7 +74,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             self.allocator.free(self.rom);
             self.rom = rom;
             self.cartridge_memory = .{};
-            self.nes.init(self.frontend, cartridge, self.audio);
+            self.nes.init(self.frontend, cartridge, &self.audio);
             self.switchTo(.game);
         }
 
@@ -123,7 +111,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         fn toggleMenu(self: *Self) void {
             switch (self.screen) {
                 .game => self.openMenu(),
-                .menu => if (self.isGameLoaded()) self.resumeGame(),
+                .menu => if (self.isGameLoaded()) self.switchTo(.game),
             }
         }
 
@@ -150,14 +138,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         }
 
         fn playSilentFrame(self: *Self) void {
-            for (0..self.audio.sample_rate / menu_frames_per_second) |_| {
-                self.audio.buffer[self.audio_buffer_fill] = 0;
-                self.audio_buffer_fill += 1;
-                if (self.audio_buffer_fill == self.audio.buffer.len) {
-                    self.audio.buffer = self.frontend.swapAudioBuffer(self.audio.buffer);
-                    self.audio_buffer_fill = 0;
-                }
-            }
+            for (0..self.audio.sample_rate / menu_frames_per_second) |_| self.audio.write(0);
         }
     };
 }
@@ -267,10 +248,11 @@ const TestSystem = struct {
     fn init(self: *TestSystem, folders: []const TestFrontend.Folder) void {
         std.testing.log_level = .err;
         self.frontend = .{ .folders = folders };
-        self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .{
-            .sample_rate = 44_100,
-            .buffer = &self.frontend.audio_buffers[0],
-        });
+        self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .init(
+            &self.frontend,
+            44_100,
+            &self.frontend.audio_buffers[0],
+        ));
     }
 
     fn openMenu(self: *TestSystem, files: ?[]const TestFrontend.File) void {
@@ -298,6 +280,11 @@ const TestSystem = struct {
     fn press(self: *TestSystem, buttons: Controller.Status) void {
         self.hold(buttons, 1);
         self.hold(.{}, 1);
+    }
+
+    /// Samples handed over to the frontend plus those in the buffer being filled.
+    fn producedSampleCount(self: *const TestSystem) usize {
+        return self.frontend.handed_over_samples + self.main_loop.audio.pendingSamples().len;
     }
 
     fn line(self: *TestSystem, index: usize) !Line {
@@ -424,6 +411,20 @@ test "the menu hands over one frame of samples per frame, which paces it like a 
     system.hold(.{}, 60);
 
     try std.testing.expectApproxEqAbs(44_100, @as(f64, @floatFromInt(system.frontend.handed_over_samples)), 256);
+}
+
+test "a game started from the menu writes after the silence already in the buffer" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+
+    system.hold(.{ .a = 1 }, 1);
+
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    // The two menu frames do not end on a buffer boundary.
+    try std.testing.expect(system.main_loop.audio.pendingSamples().len > 0);
+    try std.testing.expectEqual(2 * 44_100 / menu_frames_per_second, system.producedSampleCount());
 }
 
 test "a game started from the menu receives no buttons until all of them are released" {
@@ -602,7 +603,7 @@ fn expectExactResumeAfter(interruption: ?Controller.Status) !void {
         system.hold(.{}, 4);
     }
     const nes = &paused.main_loop.nes;
-    const samples_before_pause = paused.frontend.handed_over_samples + nes.apu.audio_buffer_fill;
+    const samples_before_pause = paused.producedSampleCount();
     const cycles_before_pause = nes.total_cpu_cycles;
 
     paused.hold(interruption, 2);

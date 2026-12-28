@@ -1,5 +1,6 @@
 //! Headless frontend and in-memory test cartridges for core tests.
 const std = @import("std");
+const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const Controller = @import("./controller.zig");
 const LoopControl = @import("./frontend.zig").LoopControl;
@@ -51,7 +52,7 @@ pub const HeadlessFrontend = struct {
 
     pub fn endScanline(_: *HeadlessFrontend, _: u8) void {}
 
-    pub fn fillingAudioBuffer(self: *HeadlessFrontend) []i16 {
+    fn fillingAudioBuffer(self: *HeadlessFrontend) []i16 {
         return self.audio_storage[self.filling_buffer_index][0..self.audio_buffer_len];
     }
 
@@ -133,6 +134,7 @@ pub fn setIrqHandler(rom: []u8, address: u16) void {
 /// A `Nes` with a headless frontend. It initializes in place because `Nes` keeps pointers into it.
 pub const HeadlessNes = struct {
     frontend: HeadlessFrontend,
+    audio: AudioOutput(HeadlessFrontend) = undefined,
     cartridge_memory: Cartridge.Memory = .{},
     nes: Nes(HeadlessFrontend) = undefined,
 
@@ -148,14 +150,12 @@ pub const HeadlessNes = struct {
     pub fn initWithAudio(self: *HeadlessNes, rom: []const u8, audio: AudioOptions) !void {
         std.debug.assert(audio.buffer_len <= max_audio_buffer_len);
         self.* = .{ .frontend = .{ .audio_buffer_len = audio.buffer_len } };
-        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory), .{
-            .sample_rate = audio.sample_rate,
-            .buffer = self.frontend.fillingAudioBuffer(),
-        });
+        self.audio = .init(&self.frontend, audio.sample_rate, self.frontend.fillingAudioBuffer());
+        self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory), &self.audio);
     }
 
     /// Samples handed over to the frontend plus those written into the buffer being filled.
     pub fn producedSampleCount(self: *const HeadlessNes) usize {
-        return self.frontend.handed_over_samples.count + self.nes.apu.audio_buffer_fill;
+        return self.frontend.handed_over_samples.count + self.audio.pendingSamples().len;
     }
 };

@@ -23,10 +23,8 @@ pub fn main(init: std.process.Init) !void {
         std.process.fatal("cannot read '{s}': {t}", .{ rom_path, err });
 
     var frontend: Frontend = .{ .frame_count = frame_count };
-    nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory), .{
-        .sample_rate = sample_rate,
-        .buffer = &frontend.audio_buffer,
-    });
+    var audio: nestalgie.AudioOutput(Frontend) = .init(&frontend, sample_rate, &frontend.audio_buffer);
+    nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory), &audio);
     nes.run();
 
     const report = try std.fmt.allocPrint(arena, "checksum {x:0>16}, {d} CPU cycles\n", .{ frontend.checksum(), nes.total_cpu_cycles });

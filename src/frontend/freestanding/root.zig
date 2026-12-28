@@ -70,13 +70,15 @@ const Frontend = struct {
 
 var frontend: Frontend = .{};
 var cartridge_memory: nestalgie.Cartridge.Memory = .{};
+var audio: nestalgie.AudioOutput(Frontend) = undefined;
 var nes: nestalgie.Nes.Nes(Frontend) = undefined;
 var heap: std.heap.FixedBufferAllocator = undefined;
 var main_loop: nestalgie.MainLoop(Frontend) = undefined;
 
 export fn nestalgie_load(rom: [*]const u8, rom_len: usize, sample_rate: u32) bool {
     const cartridge = nestalgie.Cartridge.load(rom[0..rom_len], &cartridge_memory) catch return false;
-    nes.init(&frontend, cartridge, .{ .sample_rate = sample_rate, .buffer = &frontend.audio_buffer });
+    audio = .init(&frontend, sample_rate, &frontend.audio_buffer);
+    nes.init(&frontend, cartridge, &audio);
     return true;
 }
 
@@ -100,10 +102,7 @@ export fn nestalgie_add_folder(listing: *nestalgie.FolderListing, name: [*]const
 /// The fixed buffer does not reuse the memory of a replaced ROM, so a real frontend needs another allocator.
 export fn nestalgie_run_menu(memory: [*]u8, memory_len: usize, sample_rate: u32) void {
     heap = .init(memory[0..memory_len]);
-    main_loop.init(&frontend, heap.allocator(), .{ .path = "/games", .name = "Games" }, .{
-        .sample_rate = sample_rate,
-        .buffer = &frontend.audio_buffer,
-    });
+    main_loop.init(&frontend, heap.allocator(), .{ .path = "/games", .name = "Games" }, .init(&frontend, sample_rate, &frontend.audio_buffer));
     main_loop.openMenu();
     main_loop.run();
 }

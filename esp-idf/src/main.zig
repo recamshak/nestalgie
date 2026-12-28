@@ -35,10 +35,7 @@ export fn app_main() void {
     if (Benchmark.enabled) Benchmark.run(waitForFirstRom());
     SdCard.enterSpiMode() catch |err| std.log.warn("cannot mount the SD card at startup: {t}", .{err});
     frontend = Frontend.init(levels) catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
-    main_loop.init(&frontend, psram.allocator, .{ .path = SdCard.root_path, .name = "SD card" }, .{
-        .sample_rate = frontend.audio.sample_rate,
-        .buffer = &frontend.audio.buffer,
-    });
+    main_loop.init(&frontend, psram.allocator, .{ .path = SdCard.root_path, .name = "SD card" }, .init(&frontend, frontend.audio.sample_rate, &frontend.audio.buffer));
     main_loop.openMenu();
     if (Profiler.enabled) Profiler.start() catch |err| std.debug.panic("cannot start the profiler: {t}", .{err});
     Pad.start() catch |err| std.log.err("cannot start Bluetooth, so no game can be started from the menu: {t}", .{err});

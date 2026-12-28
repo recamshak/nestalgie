@@ -86,6 +86,7 @@ const HeadlessFrontend = struct {
 
 var frontend: HeadlessFrontend = undefined;
 var cartridge_memory: nestalgie.Cartridge.Memory = undefined;
+var audio: nestalgie.AudioOutput(HeadlessFrontend) = undefined;
 var nes: nestalgie.Nes.Nes(HeadlessFrontend) = undefined;
 
 /// Repeats the report, so `benchmark.py` can open the console at any time.
@@ -106,7 +107,8 @@ fn measure(rom: []const u8, scenario: Scenario) FrameCosts {
     cartridge_memory = .{};
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
-    nes.init(&frontend, cartridge, .{ .sample_rate = c.CONFIG_NESTALGIE_AUDIO_SAMPLE_RATE, .buffer = &frontend.audio_buffer });
+    audio = .init(&frontend, c.CONFIG_NESTALGIE_AUDIO_SAMPLE_RATE, &frontend.audio_buffer);
+    nes.init(&frontend, cartridge, &audio);
 
     while (frontend.frame < scenario.first_measured_frame) : (frontend.frame += 1) nes.run_one_frame(.skip, frontend.buttons());
 

@@ -25,10 +25,8 @@ pub fn main(init: std.process.Init) !void {
 
     try frontend.audio.init();
 
-    main_loop.init(&frontend, allocator, .{ .path = ".", .name = workingDirectoryName(init.io, arena) }, .{
-        .sample_rate = Audio.sample_rate,
-        .buffer = &frontend.audio.buffer,
-    });
+    const folder_name = workingDirectoryName(init.io, arena);
+    main_loop.init(&frontend, allocator, .{ .path = ".", .name = folder_name }, .init(&frontend, Audio.sample_rate, &frontend.audio.buffer));
     defer main_loop.deinit();
 
     if (args.len == 2) {

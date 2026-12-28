@@ -6,7 +6,7 @@ const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
 const APU = @import("./apu.zig").APU;
-const AudioOutput = @import("./apu.zig").AudioOutput;
+const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
 const FrameVideo = frontend_contract.FrameVideo;
@@ -112,8 +112,9 @@ pub fn Nes(comptime Frontend: type) type {
             return &self.cartridge.ppu_memory;
         }
 
-        /// Initializes in place because components keep pointers into `self`.
-        pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: AudioOutput) void {
+        /// Initializes in place because components keep pointers into `self`. The game writes its samples to `audio`,
+        /// after those it already holds.
+        pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) void {
             self.* = .{
                 .frontend = frontend,
                 .cpu = Cpu{ .bus = self, .status = .{ .interrupt_disable = 1 } },
@@ -122,7 +123,7 @@ pub fn Nes(comptime Frontend: type) type {
                     .frontend = frontend,
                     .bus = self,
                 },
-                .apu = Apu.init(&self.cpu, self, frontend, audio),
+                .apu = Apu.init(&self.cpu, self, audio),
                 .controller = .{},
                 .cartridge = cartridge,
             };
@@ -274,7 +275,7 @@ test "skipping every other frame produces the same audio samples and CPU-visible
     try std.testing.expect(drawn.frontend.handed_over_samples.max > 0);
     try std.testing.expectEqual(drawn.frontend.handed_over_samples.count, skipping.frontend.handed_over_samples.count);
     try std.testing.expectEqual(drawn.frontend.handed_over_samples.checksum.final(), skipping.frontend.handed_over_samples.checksum.final());
-    try std.testing.expectEqualSlices(i16, drawn.frontend.fillingAudioBuffer()[0..drawn.nes.apu.audio_buffer_fill], skipping.frontend.fillingAudioBuffer()[0..skipping.nes.apu.audio_buffer_fill]);
+    try std.testing.expectEqualSlices(i16, drawn.audio.pendingSamples(), skipping.audio.pendingSamples());
     try std.testing.expectEqual(drawn.nes.total_cpu_cycles, skipping.nes.total_cpu_cycles);
     try std.testing.expectEqualSlices(u8, &drawn.nes.internal_ram, &skipping.nes.internal_ram);
     try std.testing.expectEqual(drawn.nes.ppu.status, skipping.nes.ppu.status);

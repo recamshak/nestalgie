@@ -3,7 +3,7 @@ pub const NROM = @import("./mapper/nrom.zig").NROM;
 pub const CPU = @import("./cpu.zig");
 pub const PPU = @import("./ppu.zig").PPU;
 pub const APU = @import("./apu.zig").APU;
-pub const AudioOutput = @import("./apu.zig").AudioOutput;
+pub const AudioOutput = @import("./audio_output.zig").AudioOutput;
 pub const LoopControl = @import("./frontend.zig").LoopControl;
 pub const FrameVideo = @import("./frontend.zig").FrameVideo;
 pub const ScanlineRange = @import("./frontend.zig").ScanlineRange;
@@ -23,6 +23,7 @@ test {
     _ = @import("./nes.zig");
     _ = @import("./main_loop.zig");
     _ = @import("./apu.zig");
+    _ = @import("./audio_output.zig");
     _ = @import("./mapper/mmc3.zig");
     _ = @import("./apu/length_counter.zig");
     _ = @import("./apu/pulse.zig");
