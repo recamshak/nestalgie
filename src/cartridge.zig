@@ -1,6 +1,7 @@
 const std = @import("std");
 const NROM = @import("mapper/nrom.zig").NROM;
 const UXROM = @import("mapper/uxrom.zig").UXROM;
+const CNROM = @import("mapper/cnrom.zig").CNROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
 const PrgRam = @import("mapper/mmc3.zig").PrgRam;
 const ppu_memory = @import("mapper/ppu_memory.zig");
@@ -22,6 +23,7 @@ pub const Cartridge = struct {
     const Mapper = union(enum) {
         nrom: NROM,
         uxrom: UXROM,
+        cnrom: CNROM,
         mmc3: MMC3,
     };
 
@@ -47,6 +49,7 @@ pub const Cartridge = struct {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
+            .cnrom => |*cnrom| cnrom.write_u8(value, &self.ppu_memory),
             .nrom => {},
         }
     }
@@ -55,7 +58,7 @@ pub const Cartridge = struct {
     pub fn writePrgRam(self: *Cartridge, address: u16, value: u8) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.writePrgRam(address, value),
-            .nrom, .uxrom => {},
+            .nrom, .uxrom, .cnrom => {},
         }
     }
 
@@ -63,14 +66,14 @@ pub const Cartridge = struct {
     pub fn clockScanlineCounter(self: *Cartridge) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
-            .nrom, .uxrom => {},
+            .nrom, .uxrom, .cnrom => {},
         }
     }
 
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.irq(),
-            .nrom, .uxrom => false,
+            .nrom, .uxrom, .cnrom => false,
         };
     }
 
@@ -80,6 +83,7 @@ pub const Cartridge = struct {
         const mapper: Mapper = switch (ines.mapper_number) {
             0 => .{ .nrom = .{ .prg_rom = ines.prg_rom } },
             2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
+            3 => .{ .cnrom = .{ .prg_rom = ines.prg_rom } },
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             else => return CartridgeError.UnsupportedMapper,
         };
@@ -131,6 +135,25 @@ test "UxROM switches 16 KB at $8000 and keeps the last 16 KB at $C000" {
     // Bank 5 wraps around to bank 1.
     cartridge.write_u8(0xFFFF, 5);
     try expectPrgRomBanks(.{ 2, 3, 6, 7 }, &cartridge);
+}
+
+test "CNROM switches 8 KB of CHR-ROM and keeps PRG-ROM fixed" {
+    const chr_bank_count = 4;
+    var chr_rom: [chr_bank_count * ppu_memory.chr_size]u8 = undefined;
+    for (&chr_rom, 0..) |*byte, offset| byte.* = @intCast(offset / ppu_memory.chr_window_size);
+    var rom = buildRomWithNumberedBanks(3, 2) ++ chr_rom;
+    rom[5] = chr_bank_count;
+    var memory: Cartridge.Memory = .{};
+    var cartridge = try Cartridge.load(&rom, &memory);
+
+    // Bank 7 wraps around to bank 3.
+    const cases = [_]struct { value: u8, bank: u8 }{ .{ .value = 2, .bank = 2 }, .{ .value = 7, .bank = 3 }, .{ .value = 0, .bank = 0 } };
+    for (cases) |case| {
+        cartridge.write_u8(0x8000, case.value);
+        try std.testing.expectEqual(case.bank * 8, cartridge.ppu_memory.read(0x0000));
+        try std.testing.expectEqual(case.bank * 8 + 7, cartridge.ppu_memory.read(0x1FFF));
+        try expectPrgRomBanks(.{ 0, 1, 2, 3 }, &cartridge);
+    }
 }
 
 test "bit 6 of the MMC3 bank select swaps the switchable PRG bank at $8000 with the fixed one at $C000" {

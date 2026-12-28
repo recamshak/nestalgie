@@ -12,3 +12,9 @@ pub fn prgRomWindow(prg_rom: []const u8, bank: usize) PrgWindow {
     const bank_count = prg_rom.len / prg_window_size;
     return prg_rom[bank % bank_count * prg_window_size ..][0..prg_window_size];
 }
+
+/// PRG-ROM without bank switching. A 16 KB ROM is mirrored, because its bank numbers wrap around.
+pub fn fixedPrgWindows(prg_rom: []const u8) PrgWindows {
+    const last = prgRomWindow(prg_rom, 3);
+    return .{ last, prgRomWindow(prg_rom, 0), prgRomWindow(prg_rom, 1), prgRomWindow(prg_rom, 2), last };
+}

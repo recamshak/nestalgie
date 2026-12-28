@@ -28,9 +28,15 @@ pub const PpuMemory = struct {
             .vram = vram,
             .nametables = undefined,
         };
-        for (0..self.chr_windows.len) |index| self.mapChrWindow(index, index);
+        self.mapChrBank(0);
         self.setMirroring(mirroring);
         return self;
+    }
+
+    /// Maps an 8 KB bank to both pattern tables.
+    pub fn mapChrBank(self: *PpuMemory, bank: usize) void {
+        const first_window_bank = bank * self.chr_windows.len;
+        for (0..self.chr_windows.len) |index| self.mapChrWindow(index, first_window_bank + index);
     }
 
     /// Banks past the end of `chr` wrap around, because the hardware ignores the upper bank bits.
