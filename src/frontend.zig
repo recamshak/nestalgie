@@ -9,7 +9,8 @@
 //!   next non-empty buffer to fill. The frontend owns every buffer. The first one is passed to `Nes.init`
 //!   or `MainLoop.init`. A frontend paces the main loop by blocking here while its audio queue is above its target fill level.
 //! - `fetchController1(*Frontend) ?Controller.Status` returns the controller 1 buttons, or null while no controller is
-//!   connected.
+//!   connected. The main loop calls it once per frame, after `pollInput` and before `drawNextFrame`. The buttons that
+//!   reach the game stay the same for the whole frame.
 //! - `pollInput(*Frontend) LoopControl` runs before each frame of the main loop, `Nes.run` or `MainLoop.run`.
 //! - `drawNextFrame(*Frontend) bool` runs before each frame of the main loop, after `pollInput`.
 //!   Returning false skips drawing the frame, for example when emulation falls behind the audio clock.

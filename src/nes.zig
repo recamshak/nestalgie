@@ -25,8 +25,6 @@ pub fn Nes(comptime Frontend: type) type {
         ppu: PPU(Self, Cpu, Frontend),
         apu: Apu,
         controller: Controller,
-        /// A hidden controller 1 reads as having no button down.
-        controller1_hidden: bool = false,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
         oam_dma_pending: bool = false,
@@ -80,7 +78,7 @@ pub fn Nes(comptime Frontend: type) type {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
                     self.oam_dma_pending = true;
                 },
-                0x4016 => self.controller.latch(self.visibleButtons()),
+                0x4016 => self.controller.latch(),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
@@ -90,11 +88,6 @@ pub fn Nes(comptime Frontend: type) type {
                 },
                 else => {},
             }
-        }
-
-        fn visibleButtons(self: *Self) Controller.Status {
-            if (self.controller1_hidden) return .{};
-            return self.frontend.fetchController1() orelse .{};
         }
 
         pub fn clockScanlineCounter(self: *Self) void {
@@ -139,23 +132,27 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         /// The main loop of frontends that run a single game. `Frontend.swapAudioBuffer` paces it,
-        /// and `Frontend.drawNextFrame` decides which frames are drawn.
+        /// and `Frontend.drawNextFrame` decides which frames are drawn. A missing controller reads as no button down.
         pub fn run(self: *Self) void {
-            while (self.frontend.pollInput() == .keep_running) self.runFrontendFrame();
+            while (self.frontend.pollInput() == .keep_running) {
+                self.runFrontendFrame(self.frontend.fetchController1() orelse .{});
+            }
         }
 
-        /// Runs one frame, drawn and presented only if the frontend is ready for it.
-        pub fn runFrontendFrame(self: *Self) void {
+        /// Runs one frame, drawn and presented only if the frontend is ready for it. See `run_one_frame` for `buttons`.
+        pub fn runFrontendFrame(self: *Self, buttons: Controller.Status) void {
             if (self.frontend.drawNextFrame()) {
-                self.run_one_frame(.draw);
+                self.run_one_frame(.draw, buttons);
                 self.frontend.presentFrame();
             } else {
-                self.run_one_frame(.skip);
+                self.run_one_frame(.skip, buttons);
             }
         }
 
         /// A skipped frame writes no pixels. Its audio and CPU-visible state are the same as a drawn frame.
-        pub fn run_one_frame(self: *Self, video: FrameVideo) void {
+        /// Every `$4016` write of the frame latches `buttons`.
+        pub fn run_one_frame(self: *Self, video: FrameVideo, buttons: Controller.Status) void {
+            self.controller.controller1 = buttons;
             while (!self.runScanline(video)) {}
         }
 
@@ -219,17 +216,19 @@ test "controller input and audio samples are routed through the frontend" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
     system.frontend.controller1 = .{ .a = 1 };
+    system.frontend.frames_before_stop = 1;
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run();
 
     try std.testing.expectEqual(@as(u8, 0x41), system.nes.internal_ram[0]);
     try std.testing.expectEqual(@as(u8, 0x40), system.nes.internal_ram[1]);
     try std.testing.expect(system.producedSampleCount() > 700);
 }
 
-test "the main loop runs and presents one frame per input poll until the frontend stops it" {
+test "the main loop reads the controller once and presents one frame per input poll until the frontend stops it" {
     const rom = buildRom(0, 1, &enable_background ++ [_]u8{
-        0x4C, 0x05, 0xC1, // JMP *
+        0x8D, 0x16, 0x40, // $C105: STA $4016
+        0x4C, 0x05, 0xC1, // JMP $C105
     });
     var system: HeadlessNes = undefined;
     try system.init(&rom);
@@ -239,6 +238,7 @@ test "the main loop runs and presents one frame per input poll until the fronten
 
     try std.testing.expectEqual(@as(usize, 3), system.frontend.presented_frames);
     try std.testing.expectEqual(@as(usize, 4), system.frontend.input_polls);
+    try std.testing.expectEqual(@as(usize, 3), system.frontend.controller_reads);
     try std.testing.expectApproxEqAbs(3 * ntsc_cpu_cycles_per_frame, @as(f64, @floatFromInt(system.nes.total_cpu_cycles)), 10);
 }
 
@@ -295,7 +295,7 @@ test "UxROM switches PRG banks of a read-only ROM" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
 }
@@ -346,8 +346,8 @@ test "the scanline IRQ of MMC3 interrupts the idle CPU once and returns to it" {
         _ = system.nes.runScanline(video);
         try std.testing.expectEqual(1, system.nes.internal_ram[0]);
 
-        system.nes.run_one_frame(video);
-        system.nes.run_one_frame(video);
+        system.nes.run_one_frame(video, .{});
+        system.nes.run_one_frame(video, .{});
         try std.testing.expectEqual(1, system.nes.internal_ram[0]);
         try std.testing.expectEqual(mmc3_irq_idle_address, system.nes.cpu.pc);
     }
@@ -362,7 +362,7 @@ test "the CPU ignores the IRQ line while its interrupt disable flag is set" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expectEqual(1, system.nes.cpu.irq_sources.mapper);
     try std.testing.expectEqual(0, system.nes.internal_ram[0]);
@@ -414,7 +414,7 @@ test "16 KB NROM mirrors its bank, and $6000-$7FFF reads the last 8 KB" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     const reset_vector_high = test_harness.program_address >> 8;
     try std.testing.expectEqualSlices(u8, &.{ 0xAD, reset_vector_high, reset_vector_high }, system.nes.internal_ram[0..3]);
@@ -429,7 +429,7 @@ test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expectEqual(@as(u8, 0x5A), system.cartridge_memory.chr_ram[0]);
 }
@@ -444,7 +444,7 @@ test "the CPU executes code in RAM" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expectEqual(@as(u8, 1), system.nes.cpu.x);
     try std.testing.expect(system.nes.cpu.isIdle());
@@ -472,7 +472,7 @@ fn cpuCyclesOverFrames(program: []const u8, frame_count: u32) !f64 {
     const rom = buildRom(0, 1, program);
     var system: HeadlessNes = undefined;
     try system.init(&rom);
-    for (0..frame_count) |_| system.nes.run_one_frame(.draw);
+    for (0..frame_count) |_| system.nes.run_one_frame(.draw, .{});
     const cpu_lead_cycles = @as(f64, @floatFromInt(system.nes.cpu_lead_dots)) / dots_per_cpu_cycle;
     return @as(f64, @floatFromInt(system.nes.total_cpu_cycles)) - cpu_lead_cycles;
 }
@@ -571,7 +571,7 @@ test "enabling NMI twice during VBlank runs the NMI handler once" {
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    system.nes.run_one_frame(.draw);
+    system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expect(system.nes.cpu.isIdle());
     try std.testing.expectEqual(1, system.nes.internal_ram[0]);

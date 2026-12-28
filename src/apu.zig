@@ -361,7 +361,7 @@ test "the sample count follows the sample rate exactly for any buffer size" {
         for ([_]usize{ 1, 7, 256, 735, 1000, 2048 }) |buffer_len| {
             var system: HeadlessNes = undefined;
             try system.initWithAudio(&rom, .{ .sample_rate = sample_rate, .buffer_len = buffer_len });
-            for (0..frame_count) |_| system.nes.run_one_frame(.draw);
+            for (0..frame_count) |_| system.nes.run_one_frame(.draw, .{});
 
             const expected = sample_rate * system.nes.total_cpu_cycles / cpu_clock_hz;
             try std.testing.expectEqual(expected, system.producedSampleCount());
@@ -372,7 +372,7 @@ test "the sample count follows the sample rate exactly for any buffer size" {
 test "a silent APU produces all-zero samples" {
     var system: HeadlessNes = undefined;
     try initIdleSystem(&system);
-    for (0..10) |_| system.nes.run_one_frame(.draw);
+    for (0..10) |_| system.nes.run_one_frame(.draw, .{});
 
     const samples = system.frontend.handed_over_samples;
     try std.testing.expect(samples.count > 0);
@@ -390,7 +390,7 @@ test "a steady pulse tone averages close to 0" {
     });
     var system: HeadlessNes = undefined;
     try system.init(&rom);
-    for (0..60) |_| system.nes.run_one_frame(.draw);
+    for (0..60) |_| system.nes.run_one_frame(.draw, .{});
 
     const samples = system.frontend.handed_over_samples;
     const peak_to_peak = @as(i64, samples.max) - samples.min;
@@ -568,7 +568,7 @@ test "the 5-step sequence never raises the frame IRQ" {
     });
     var system: HeadlessNes = undefined;
     try system.init(&rom);
-    for (0..10) |_| system.nes.run_one_frame(.draw);
+    for (0..10) |_| system.nes.run_one_frame(.draw, .{});
     try std.testing.expectEqual(.FiveSteps, system.nes.apu.sequencer_mode);
     try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
 }
@@ -580,7 +580,7 @@ test "the inhibit bit of $4017 keeps the 4-step frame IRQ from being raised" {
     });
     var system: HeadlessNes = undefined;
     try system.init(&rom);
-    for (0..10) |_| system.nes.run_one_frame(.draw);
+    for (0..10) |_| system.nes.run_one_frame(.draw, .{});
     try std.testing.expectEqual(.FourSteps, system.nes.apu.sequencer_mode);
     try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
 }

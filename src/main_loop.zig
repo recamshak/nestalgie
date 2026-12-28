@@ -103,10 +103,7 @@ pub fn MainLoop(comptime Frontend: type) type {
                 }
                 switch (self.screen) {
                     .menu => self.runMenuFrame(buttons),
-                    .game => {
-                        self.nes.controller1_hidden = self.waiting_for_release;
-                        self.nes.runFrontendFrame();
-                    },
+                    .game => self.nes.runFrontendFrame(buttons),
                 }
             }
         }

@@ -20,6 +20,7 @@ pub const HeadlessFrontend = struct {
     /// Makes `drawNextFrame` skip every other frame, starting with the second.
     skip_every_other_frame: bool = false,
     input_polls: usize = 0,
+    controller_reads: usize = 0,
     draw_decisions: usize = 0,
     presented_frames: usize = 0,
     drawn_scanlines: usize = 0,
@@ -62,6 +63,7 @@ pub const HeadlessFrontend = struct {
     }
 
     pub fn fetchController1(self: *HeadlessFrontend) ?Controller.Status {
+        self.controller_reads += 1;
         return self.controller1;
     }
 

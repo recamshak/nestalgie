@@ -63,6 +63,10 @@ const HeadlessFrontend = struct {
     }
 
     pub fn fetchController1(self: *HeadlessFrontend) ?nestalgie.Controller.Status {
+        return self.buttons();
+    }
+
+    fn buttons(self: *const HeadlessFrontend) nestalgie.Controller.Status {
         return switch (self.input) {
             .none => .{},
             .smb_script => nestalgie.smb_input_script.controller1(self.frame),
@@ -104,13 +108,14 @@ fn measure(rom: []const u8, scenario: Scenario) FrameCosts {
         std.debug.panic("cannot load the ROM: {t}", .{err});
     nes.init(&frontend, cartridge, .{ .sample_rate = c.CONFIG_NESTALGIE_AUDIO_SAMPLE_RATE, .buffer = &frontend.audio_buffer });
 
-    while (frontend.frame < scenario.first_measured_frame) : (frontend.frame += 1) nes.run_one_frame(.skip);
+    while (frontend.frame < scenario.first_measured_frame) : (frontend.frame += 1) nes.run_one_frame(.skip, frontend.buttons());
 
     var costs: FrameCosts = .{};
     const end_frame = scenario.first_measured_frame + scenario.measured_frames;
     while (frontend.frame < end_frame) : (frontend.frame += 1) {
+        const buttons = frontend.buttons();
         const start = cycleCount();
-        nes.run_one_frame(scenario.video);
+        nes.run_one_frame(scenario.video, buttons);
         costs.add(cycleCount() -% start);
     }
     return costs;

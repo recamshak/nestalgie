@@ -14,11 +14,13 @@ pub const Status = packed struct(u8) {
 /// Paperboy only accepts a button when the read returns exactly $41.
 const open_bus_bits = 0x40;
 
+/// The buttons of the current frame.
+controller1: Status = .{},
 shift_register: u8 = 0,
 
 // $4016 write
-pub fn latch(self: *Self, controller1: Status) void {
-    self.shift_register = @bitCast(controller1);
+pub fn latch(self: *Self) void {
+    self.shift_register = @bitCast(self.controller1);
 }
 
 // $4016 read
