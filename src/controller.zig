@@ -10,6 +10,10 @@ pub const Status = packed struct(u8) {
     right: u1 = 0,
 };
 
+/// The controller ports do not drive bits 5 to 7, which keep the high byte of the port address from the operand fetch.
+/// Paperboy only accepts a button when the read returns exactly $41.
+const open_bus_bits = 0x40;
+
 shift_register: u8 = 0,
 
 // $4016 write
@@ -20,10 +24,10 @@ pub fn latch(self: *Self, controller1: Status) void {
 // $4016 read
 pub fn readController1(self: *Self) u8 {
     defer self.shift_register >>= 1;
-    return self.shift_register & 1;
+    return open_bus_bits | (self.shift_register & 1);
 }
 
 // $4017 read
 pub fn readController2(_: *Self) u8 {
-    return 0;
+    return open_bus_bits;
 }

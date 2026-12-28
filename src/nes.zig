@@ -222,8 +222,8 @@ test "controller input and audio samples are routed through the frontend" {
 
     system.nes.run_one_frame(.draw);
 
-    try std.testing.expectEqual(@as(u8, 1), system.nes.internal_ram[0]);
-    try std.testing.expectEqual(@as(u8, 0), system.nes.internal_ram[1]);
+    try std.testing.expectEqual(@as(u8, 0x41), system.nes.internal_ram[0]);
+    try std.testing.expectEqual(@as(u8, 0x40), system.nes.internal_ram[1]);
     try std.testing.expect(system.producedSampleCount() > 700);
 }
 

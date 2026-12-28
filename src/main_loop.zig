@@ -337,7 +337,7 @@ const select_start: Controller.Status = .{ .select = 1, .start = 1 };
 /// Sets $00 to 1 once button A reads as down, and increments $01 on every read.
 const record_a_presses = [_]u8{
     0xA9, 0x01, 0x8D, 0x16, 0x40, // $C100: LDA #1; STA $4016
-    0xAD, 0x16, 0x40, // LDA $4016
+    0xAD, 0x16, 0x40, 0x29, 0x01, // LDA $4016; AND #1
     0x05, 0x00, 0x85, 0x00, // ORA $00; STA $00
     0xE6, 0x01, // INC $01
     0x4C, 0x00, 0xC1, // JMP $C100
