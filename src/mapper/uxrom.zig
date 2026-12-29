@@ -7,6 +7,10 @@ pub const UXROM = struct {
     /// 16 KB bank at $8000. The last one is fixed at $C000.
     selected_bank: u8 = 0,
 
+    pub fn transferState(self: *UXROM, stream: anytype) !void {
+        try stream.values(.{&self.selected_bank});
+    }
+
     pub fn prgWindows(self: *const UXROM) PrgWindows {
         const window_count = self.prg_rom.len / prg_memory.prg_window_size;
         const selected = @as(usize, self.selected_bank) * 2;

@@ -6,6 +6,11 @@ pub const Timer = struct {
     /// CPU cycles until the next step, the cycle of the step included.
     countdown: u32 = 1,
 
+    pub fn transferState(self: *Timer, stream: anytype) !void {
+        try stream.values(.{&self.countdown});
+        try stream.require(self.countdown > 0);
+    }
+
     /// How a batch of cycles splits around the steps it contains.
     pub const Span = struct {
         steps: u32,

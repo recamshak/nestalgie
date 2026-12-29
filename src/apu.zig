@@ -165,22 +165,50 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         pub fn init(cpu: *Cpu, bus: *Bus, audio: *AudioOutput(Frontend)) Self {
             std.debug.assert(audio.sample_rate < cpu_clock_hz);
-            const first_window_cycles = std.math.divCeil(u32, cpu_clock_hz, audio.sample_rate) catch unreachable;
-            std.debug.assert(first_window_cycles <= max_sample_window_cycles);
             var self: Self = .{
                 .cpu = cpu,
                 .bus = bus,
                 .audio = audio,
                 .sample_rate = audio.sample_rate,
-                .sample_window_cycles = first_window_cycles,
-                .sample_window_end = first_window_cycles,
+                .sample_window_cycles = undefined,
+                .sample_window_end = undefined,
             };
-            self.scheduleNextEvent();
-            // Priming the filter with the power-up level keeps a silent APU at exactly 0.
+            self.restartResampling(0);
+            return self;
+        }
+
+        /// Starts a sample window at CPU cycle `cycle`, which becomes the cycle the APU has run up to.
+        pub fn restartResampling(self: *Self, cycle: u64) void {
+            const first_window_cycles = std.math.divCeil(u32, cpu_clock_hz, self.sample_rate) catch unreachable;
+            std.debug.assert(first_window_cycles <= max_sample_window_cycles);
+            self.elapsed_cycles = cycle;
+            self.sample_phase = 0;
+            self.sample_window_cycles = first_window_cycles;
+            self.sample_window_end = cycle + first_window_cycles;
+            self.pulse_index_sum = 0;
+            self.tnd_index_sum = 0;
+            // Priming the filter with the current level keeps a silent APU at exactly 0.
             const pulse_index = self.pulse1.getSample() + self.pulse2.getSample();
             const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample(), self.dmc.getSample());
-            self.dc_blocker.previous_input = mix(pulse_index, tnd_index, 1);
-            return self;
+            self.dc_blocker = .{ .previous_input = mix(pulse_index, tnd_index, 1) };
+            self.scheduleNextEvent();
+        }
+
+        /// Leaves out the resampling state, which depends on the sample rate. A decoded APU needs `restartResampling`.
+        pub fn transferState(self: *Self, stream: anytype) !void {
+            try stream.values(.{
+                &self.sequencer_mode,
+                &self.sequence_tick,
+                &self.disable_interrupt,
+                &self.frame_interrupt,
+                &self.pulse1,
+                &self.pulse2,
+                &self.triangle,
+                &self.noise,
+                &self.dmc,
+            });
+            const steps = sequencerSteps(self.sequencer_mode);
+            try stream.require(self.sequence_tick < steps[steps.len - 1].tick);
         }
 
         /// Runs the APU up to `cycle`.

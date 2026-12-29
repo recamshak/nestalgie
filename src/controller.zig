@@ -18,6 +18,11 @@ const open_bus_bits = 0x40;
 controller1: Status = .{},
 shift_register: u8 = 0,
 
+/// Leaves out `controller1`, which every frame sets.
+pub fn transferState(self: *Self, stream: anytype) !void {
+    try stream.values(.{&self.shift_register});
+}
+
 // $4016 write
 pub fn latch(self: *Self) void {
     self.shift_register = @bitCast(self.controller1);

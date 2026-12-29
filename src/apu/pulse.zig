@@ -36,12 +36,17 @@ const Sweep = struct {
     shift: u3 = 0,
     period: u8 = 0,
     counter: u8 = 0,
+
+    pub fn transferState(self: *Sweep, stream: anytype) !void {
+        try stream.values(.{ &self.enabled, &self.mode, &self.shift, &self.period, &self.counter });
+    }
 };
 
-pub const SweepMode = enum {
-    increase,
-    ones_complement,
-    twos_complement,
+/// The values are part of the save format.
+pub const SweepMode = enum(u2) {
+    increase = 0,
+    ones_complement = 1,
+    twos_complement = 2,
 };
 
 /// Indexed by duty, then by sequencer step, in play order. `$4003` and `$4007` restart the sequencer at step 0.
@@ -61,6 +66,18 @@ duty: Duty = .one_eighth,
 sequencer_step: u3 = 0,
 
 const Self = @This();
+
+pub fn transferState(self: *Self, stream: anytype) !void {
+    try stream.values(.{
+        &self.timer,
+        &self.period,
+        &self.envelope,
+        &self.sweep,
+        &self.length_counter,
+        &self.duty,
+        &self.sequencer_step,
+    });
+}
 
 pub fn writeControl(self: *Self, value: Control) void {
     self.envelope.control = value.envelope;

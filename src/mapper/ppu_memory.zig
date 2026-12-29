@@ -1,3 +1,5 @@
+const std = @import("std");
+
 pub const chr_size = 8 * 1024;
 pub const vram_size = 2 * 1024;
 pub const chr_window_size = 1024;
@@ -6,7 +8,8 @@ const nametable_size = vram_size / 2;
 const ChrWindow = *const [chr_window_size]u8;
 const Nametable = *[nametable_size]u8;
 
-pub const Mirroring = enum { horizontal, vertical, first_nametable_only, second_nametable_only };
+/// The values are part of the save format.
+pub const Mirroring = enum(u2) { horizontal = 0, vertical = 1, first_nametable_only = 2, second_nametable_only = 3 };
 
 /// Pattern tables ($0000-$1FFF) backed by CHR-ROM or CHR-RAM, and nametables
 /// ($2000-$2FFF) backed by the console VRAM.
@@ -46,14 +49,31 @@ pub const PpuMemory = struct {
     }
 
     pub fn setMirroring(self: *PpuMemory, mirroring: Mirroring) void {
+        self.nametables = self.nametablesFor(mirroring);
+    }
+
+    fn nametablesFor(self: *const PpuMemory, mirroring: Mirroring) [4]Nametable {
         const first = self.vram[0..nametable_size];
         const second = self.vram[nametable_size..];
-        self.nametables = switch (mirroring) {
+        return switch (mirroring) {
             .horizontal => .{ first, first, second, second },
             .vertical => .{ first, second, first, second },
             .first_nametable_only => @splat(first),
             .second_nametable_only => @splat(second),
         };
+    }
+
+    /// Derived from `nametables`, because the PPU never needs it.
+    pub fn currentMirroring(self: *const PpuMemory) Mirroring {
+        return for (std.enums.values(Mirroring)) |mirroring| {
+            if (std.meta.eql(self.nametablesFor(mirroring), self.nametables)) break mirroring;
+        } else unreachable;
+    }
+
+    /// Null when the cartridge has CHR-ROM.
+    pub fn chrRam(self: *const PpuMemory) ?*[chr_size]u8 {
+        // `chr` is only const because it can be CHR-ROM.
+        return if (self.chr_is_ram) @constCast(self.chr[0..chr_size]) else null;
     }
 
     pub inline fn read(self: *const PpuMemory, address: u16) u8 {

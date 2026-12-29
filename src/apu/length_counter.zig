@@ -26,6 +26,10 @@ pub const LengthCounter = struct {
     halted: bool = false,
     enabled: bool = false,
 
+    pub fn transferState(self: *LengthCounter, stream: anytype) !void {
+        try stream.values(.{ &self.count, &self.halted, &self.enabled });
+    }
+
     /// Ignored while the channel is disabled.
     pub fn load(self: *LengthCounter, index: u5) void {
         if (self.enabled) self.count = loads[index];

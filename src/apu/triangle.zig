@@ -28,6 +28,19 @@ sequencer_step: u5 = 0,
 
 const Self = @This();
 
+pub fn transferState(self: *Self, stream: anytype) !void {
+    try stream.values(.{
+        &self.timer_period,
+        &self.timer,
+        &self.linear_counter,
+        &self.linear_counter_reload_value,
+        &self.linear_counter_reload_flag,
+        &self.control_flag,
+        &self.length_counter,
+        &self.sequencer_step,
+    });
+}
+
 const sequence: Sequence(32) = .init(.{
     15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5,  4,  3,  2,  1,  0,
     0,  1,  2,  3,  4,  5,  6, 7, 8, 9, 10, 11, 12, 13, 14, 15,

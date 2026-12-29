@@ -9,6 +9,7 @@ pub const FrameVideo = @import("./frontend.zig").FrameVideo;
 pub const ScanlineRange = @import("./frontend.zig").ScanlineRange;
 pub const FolderListing = @import("./frontend.zig").FolderListing;
 pub const MainLoop = @import("./main_loop.zig").MainLoop;
+pub const save_file = @import("./save_file.zig");
 pub const Nes = @import("./nes.zig");
 pub const INes = @import("./ines.zig");
 pub const Controller = @import("./controller.zig");
@@ -21,6 +22,7 @@ test {
     _ = @import("./cartridge.zig");
     _ = @import("./ines.zig");
     _ = @import("./nes.zig");
+    _ = @import("./save_file.zig");
     _ = @import("./main_loop.zig");
     _ = @import("./apu.zig");
     _ = @import("./audio_output.zig");

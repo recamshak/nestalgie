@@ -1,3 +1,4 @@
+const std = @import("std");
 const Envelope = @import("./envelope.zig").Envelope;
 const Timer = @import("./timer.zig").Timer;
 const LengthCounter = @import("./length_counter.zig").LengthCounter;
@@ -33,6 +34,11 @@ length_counter: LengthCounter = .{},
 pub const period_table = [_]u12{ 4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068 };
 
 const Self = @This();
+
+pub fn transferState(self: *Self, stream: anytype) !void {
+    try stream.values(.{ &self.mode, &self.shift_register, &self.envelope, &self.period, &self.timer, &self.length_counter });
+    try stream.require(std.mem.findScalar(u12, &period_table, self.period) != null);
+}
 
 pub fn writeControl(self: *Self, value: Control) void {
     self.envelope.control = value.envelope;
@@ -91,7 +97,7 @@ pub fn getSample(self: *const Self) u8 {
     return @as(u8, self.envelope.volume()) * @as(u8, @intCast(self.outputBit()));
 }
 
-const testing = @import("std").testing;
+const testing = std.testing;
 
 fn startedNoise(period_index: u4, volume: u4) Self {
     var noise: Self = .{};

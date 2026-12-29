@@ -160,6 +160,30 @@ pub fn PPU(
         bus: *Bus,
         cpu: *Cpu,
 
+        /// Whether the PPU has completed a frame and not started the next one.
+        pub fn isBetweenFrames(self: *const Self) bool {
+            return self.scanline == pre_render_scanline and self.next_event == .scanline_start;
+        }
+
+        /// Valid between two frames only. It leaves out the position in the frame and the data of the current scanline.
+        pub fn transferState(self: *Self, stream: anytype) !void {
+            try stream.values(.{
+                &self.v,
+                &self.t,
+                &self.x,
+                &self.w,
+                &self.ctrl,
+                &self.mask,
+                &self.status,
+                &self.oamaddr,
+                &self.oam,
+                &self.palette,
+                &self.latch,
+                &self.ppudata_read_latch,
+                &self.odd_frame,
+            });
+        }
+
         inline fn oamBytes(self: *Self) [*]u8 {
             return @ptrCast(&self.oam);
         }

@@ -1,4 +1,5 @@
 //! Delta modulation channel. See https://www.nesdev.org/wiki/APU_DMC
+const std = @import("std");
 const Timer = @import("./timer.zig").Timer;
 
 /// `$4010`.
@@ -35,6 +36,29 @@ bits_remaining: u8 = 8,
 silence: bool = true,
 /// 7-bit output level.
 output: u7 = 0,
+
+pub fn transferState(self: *Self, stream: anytype) !void {
+    try stream.values(.{
+        &self.timer,
+        &self.period,
+        &self.loop,
+        &self.irq_enabled,
+        &self.interrupt,
+        &self.sample_address,
+        &self.sample_length,
+        &self.current_address,
+        &self.bytes_remaining,
+        &self.sample_buffer,
+        &self.shift_register,
+        &self.bits_remaining,
+        &self.silence,
+        &self.output,
+    });
+    try stream.require(std.mem.findScalar(u12, &period_table, self.period) != null);
+    // A fetch from a register would run the APU from within itself.
+    try stream.require(self.sample_address >= 0x8000 and self.current_address >= 0x8000);
+    try stream.require(self.bits_remaining >= 1 and self.bits_remaining <= 8);
+}
 
 pub fn writeControl(self: *Self, value: Control) void {
     self.period = period_table[value.rate_index];
@@ -153,7 +177,6 @@ fn fetchIfEmpty(self: *Self, memory: anytype) void {
     }
 }
 
-const std = @import("std");
 const testing = std.testing;
 
 /// Sample memory at `$C000` that counts the fetches of each byte.

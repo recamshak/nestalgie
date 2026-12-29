@@ -25,6 +25,7 @@ pub const HeadlessFrontend = struct {
     draw_decisions: usize = 0,
     presented_frames: usize = 0,
     drawn_scanlines: usize = 0,
+    drawn_pixels: std.hash.Crc32 = .init(),
     scanline: [256]u8 = undefined,
 
     pub const SampleStats = struct {
@@ -50,7 +51,9 @@ pub const HeadlessFrontend = struct {
         return &self.scanline;
     }
 
-    pub fn endScanline(_: *HeadlessFrontend, _: u8) void {}
+    pub fn endScanline(self: *HeadlessFrontend, _: u8) void {
+        self.drawn_pixels.update(&self.scanline);
+    }
 
     fn fillingAudioBuffer(self: *HeadlessFrontend) []i16 {
         return self.audio_storage[self.filling_buffer_index][0..self.audio_buffer_len];

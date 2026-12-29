@@ -14,6 +14,9 @@ const INes = @import("ines.zig");
 
 pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
 
+/// Length of the longest mapper state, which is the one of MMC3.
+const mapper_state_len = 14;
+
 pub const Cartridge = struct {
     mapper: Mapper,
     /// PRG-ROM and PRG-RAM as currently mapped. Only a mapper register write changes the mapping.
@@ -64,6 +67,42 @@ pub const Cartridge = struct {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.writePrgRam(address, value),
             .nrom, .uxrom, .cnrom, .axrom => {},
+        }
+    }
+
+    /// Leaves out the memories. The state of every mapper takes the same number of bytes.
+    pub fn transferState(self: *Cartridge, stream: anytype) !void {
+        var mirroring = self.ppu_memory.currentMirroring();
+        try stream.values(.{&mirroring});
+        const mapper_state_end = stream.position + mapper_state_len;
+        switch (self.mapper) {
+            .nrom => {},
+            inline else => |*mapper| try mapper.transferState(stream),
+        }
+        stream.skip(mapper_state_end - stream.position);
+        if (@TypeOf(stream.*).is_decoder) self.restoreMapping(mirroring);
+    }
+
+    fn restoreMapping(self: *Cartridge, mirroring: ppu_memory.Mirroring) void {
+        self.prg_windows = switch (self.mapper) {
+            inline else => |*mapper| mapper.prgWindows(),
+        };
+        switch (self.mapper) {
+            inline .cnrom, .mmc3 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
+            .nrom, .uxrom, .axrom => {},
+        }
+        self.ppu_memory.setMirroring(mirroring);
+    }
+
+    pub const memories_len = @sizeOf(Memory);
+
+    /// Transfers `memories_len` bytes. Those of a memory that the cartridge does not have stay unused.
+    pub fn transferMemories(self: *Cartridge, stream: anytype) void {
+        stream.memory(self.ppu_memory.vram);
+        if (self.ppu_memory.chrRam()) |chr_ram| stream.memory(chr_ram) else stream.skip(ppu_memory.chr_size);
+        switch (self.mapper) {
+            .mmc3 => |*mmc3| stream.memory(mmc3.prg_ram),
+            .nrom, .uxrom, .cnrom, .axrom => stream.skip(@sizeOf(PrgRam)),
         }
     }
 

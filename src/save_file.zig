@@ -1,0 +1,542 @@
+//! Layout and integrity of a save. `Nes.save` and `Nes.initFromSave` handle the state in it.
+const std = @import("std");
+const registers_len = @import("./nes.zig").registers_len;
+const state_len = @import("./nes.zig").state_len;
+
+/// Increase it with every change to the layout or to the meaning of the state.
+const format_version = 1;
+const identification = "NESTSAVE";
+
+const version_offset = identification.len;
+/// The same in every version, like the identification and the version themselves.
+const screenshot_offset = version_offset + 4;
+const rom_crc32_offset = screenshot_offset + @sizeOf(Screenshot);
+const checksum_offset = rom_crc32_offset + 4;
+const state_offset = checksum_offset + 4;
+pub const len = state_offset + state_len;
+
+/// NES color indices from 0 to 63.
+pub const Screenshot = [240][256]u8;
+
+pub const LoadError = error{ Damaged, IncompatibleVersion, WrongGame };
+
+pub fn stateBytes(bytes: *[len]u8) *[state_len]u8 {
+    return bytes[state_offset..];
+}
+
+/// Completes a save that holds its state.
+pub fn seal(bytes: *[len]u8, rom: []const u8, screenshot: *const Screenshot) void {
+    bytes[0..identification.len].* = identification.*;
+    writeU32(bytes, version_offset, format_version);
+    @memcpy(bytes[screenshot_offset..][0..@sizeOf(Screenshot)], std.mem.asBytes(screenshot));
+    writeU32(bytes, rom_crc32_offset, std.hash.Crc32.hash(rom));
+    writeU32(bytes, checksum_offset, checksum(bytes));
+}
+
+/// Returns the state of an intact save of the game in `rom`. Its values can still be invalid.
+pub fn open(bytes: []const u8, rom: []const u8) LoadError!*const [state_len]u8 {
+    if (!isIdentified(bytes)) return error.Damaged;
+    if (readU32(bytes, version_offset) != format_version) return error.IncompatibleVersion;
+    if (bytes.len != len) return error.Damaged;
+    const save = bytes[0..len];
+    if (readU32(save, checksum_offset) != checksum(save)) return error.Damaged;
+    if (readU32(save, rom_crc32_offset) != std.hash.Crc32.hash(rom)) return error.WrongGame;
+    return save[state_offset..];
+}
+
+/// Reads the screenshot of a save of any version. The checksum is not verified, because its place depends on the version.
+pub fn readScreenshot(bytes: []const u8) error{Damaged}!*const Screenshot {
+    if (!isIdentified(bytes) or bytes.len < rom_crc32_offset) return error.Damaged;
+    const pixels = bytes[screenshot_offset..rom_crc32_offset];
+    for (pixels) |color| if (color >= 64) return error.Damaged;
+    return @ptrCast(pixels);
+}
+
+fn isIdentified(bytes: []const u8) bool {
+    return bytes.len >= screenshot_offset and std.mem.startsWith(u8, bytes, identification);
+}
+
+/// Covers everything except itself.
+fn checksum(bytes: *const [len]u8) u32 {
+    var crc: std.hash.Crc32 = .init();
+    crc.update(bytes[0..checksum_offset]);
+    crc.update(bytes[state_offset..]);
+    return crc.final();
+}
+
+fn readU32(bytes: []const u8, offset: usize) u32 {
+    return std.mem.readInt(u32, bytes[offset..][0..4], .little);
+}
+
+fn writeU32(bytes: []u8, offset: usize, value: u32) void {
+    std.mem.writeInt(u32, bytes[offset..][0..4], value, .little);
+}
+
+const testing = std.testing;
+const Cartridge = @import("./cartridge.zig").Cartridge;
+const HeadlessNes = @import("./test_harness.zig").HeadlessNes;
+
+/// Uses every component on every frame, and changes the bank, the mirroring and the MMC3 IRQ period with the frame number.
+const TestGame = struct {
+    const prg_bank_len = 16 * 1024;
+    const chr_bank_len = 8 * 1024;
+    const prg_bank_count = 8;
+    const chr_bank_count = 4;
+    const max_rom_len = 16 + prg_bank_count * prg_bank_len + chr_bank_count * chr_bank_len;
+
+    const Memory = enum { chr_rom, chr_ram };
+    const Board = struct { mapper: u8, chr: Memory };
+    const boards = [_]Board{
+        .{ .mapper = 0, .chr = .chr_ram },
+        .{ .mapper = 2, .chr = .chr_ram },
+        .{ .mapper = 3, .chr = .chr_rom },
+        .{ .mapper = 4, .chr = .chr_rom },
+        .{ .mapper = 4, .chr = .chr_ram },
+        .{ .mapper = 7, .chr = .chr_ram },
+    };
+    const mmc3_board: Board = .{ .mapper = 4, .chr = .chr_ram };
+
+    const reset_address = 0xE100;
+
+    const reset_program = [_]u8{
+        0xA9, 0x40, 0x8D, 0x17, 0x40, // LDA #$40; STA $4017 (inhibits the APU frame IRQ)
+        0xA9, 0x4F, 0x8D, 0x10, 0x40, // LDA #$4F; STA $4010 (loops the sample)
+        0xA9, 0x10, 0x8D, 0x13, 0x40, // LDA #$10; STA $4013
+        0xA9, 0x1F, 0x8D, 0x15, 0x40, // LDA #$1F; STA $4015
+        0xA9, 0x8F, 0x8D, 0x00, 0x40, // LDA #$8F; STA $4000
+        0xA9, 0xF2, 0x8D, 0x01, 0x40, // LDA #$F2; STA $4001
+        0xA9, 0x81, 0x8D, 0x08, 0x40, // LDA #$81; STA $4008
+        0x8D, 0x0A, 0x40, 0x8D, 0x0B, 0x40, // STA $400A; STA $400B
+        0xA9, 0x25, 0x8D, 0x0C, 0x40, // LDA #$25; STA $400C
+        0x8D, 0x0E, 0x40, 0x8D, 0x0F, 0x40, // STA $400E; STA $400F
+        // Fills CHR-RAM and the nametables.
+        0xA9, 0x00, 0x8D, 0x06, 0x20, 0x8D, 0x06, 0x20, // LDA #0; STA $2006; STA $2006
+        0xA2, 0x00, 0xA0, 0x30, // LDX #0; LDY #$30
+        0xBD, 0x00, 0x80, 0x8D, 0x07, 0x20, // LDA $8000,X; STA $2007
+        0xE8, 0xD0, 0xF7, 0x88, 0xD0, 0xF4, // INX; BNE; DEY; BNE
+        0xA9, 0x88, 0x8D, 0x00, 0x20, // LDA #$88; STA $2000
+        0xA9, 0x1E, 0x8D, 0x01, 0x20, // LDA #$1E; STA $2001
+        0x58, // CLI
+    };
+    const main_loop_address = reset_address + reset_program.len;
+    const main_loop = [_]u8{
+        0xAD, 0x00, 0x80, 0x65, 0x11, 0x85, 0x11, // LDA $8000; ADC $11; STA $11
+        0x4C, main_loop_address & 0xFF, main_loop_address >> 8, // JMP main_loop
+    };
+    const nmi_address = main_loop_address + main_loop.len;
+    const nmi_handler = [_]u8{
+        0x48, 0x8A, 0x48, // PHA; TXA; PHA
+        0xE6, 0x00, // INC $00 (frame number)
+        // Reads one button latched on the previous frame and one of this frame.
+        0xAD, 0x16, 0x40, 0x65, 0x02, 0x85, 0x02, // LDA $4016; ADC $02; STA $02
+        0x8D, 0x16, 0x40, // STA $4016
+        0xAD, 0x16, 0x40, 0x65, 0x02, 0x85, 0x02, // LDA $4016; ADC $02; STA $02
+        0xAD, 0x15, 0x40, 0x65, 0x02, 0x85, 0x02, // LDA $4015; ADC $02; STA $02
+        0xA5, 0x00, 0x8D, 0x02, 0x40, 0x8D, 0x03, 0x40, // LDA $00; STA $4002; STA $4003
+        // Writes and reads VRAM at an address that depends on the frame and on the write toggle of the previous frame.
+        0x29, 0x3F, 0x8D, 0x06, 0x20, 0xA5, 0x00, 0x8D, 0x06, 0x20, // AND #$3F; STA $2006; LDA $00; STA $2006
+        0xA5, 0x11, 0x8D, 0x07, 0x20, // LDA $11; STA $2007
+        0xAD, 0x07, 0x20, 0x65, 0x02, 0x85, 0x02, // LDA $2007; ADC $02; STA $02
+        0xAD, 0x02, 0x20, // LDA $2002
+        0xA9, 0x3F, 0x8D, 0x06, 0x20, 0xA5, 0x00, 0x8D, 0x06, 0x20, // LDA #$3F; STA $2006; LDA $00; STA $2006
+        0xA5, 0x11, 0x8D, 0x07, 0x20, // LDA $11; STA $2007
+        0xA6, 0x00, 0x9D, 0x00, 0x02, // LDX $00; STA $0200,X
+        0xA9, 0x02, 0x8D, 0x14, 0x40, // LDA #$02; STA $4014
+        0x20, mapper_address & 0xFF, mapper_address >> 8, // JSR mapper_routine
+        0xA9, 0x88, 0x8D, 0x00, 0x20, // LDA #$88; STA $2000
+        // The third write leaves the write toggle set.
+        0xA5, 0x00, 0x8D, 0x05, 0x20, 0x8D, 0x05, 0x20, 0x8D, 0x05, 0x20, // LDA $00; 3 × STA $2005
+        0x68, 0xAA, 0x68, 0x40, // PLA; TAX; PLA; RTI
+    };
+    const irq_address = 0xE200;
+    const irq_handler = [_]u8{
+        0xE6, 0x01, // INC $01
+        0x8D, 0x00, 0xE0, 0x8D, 0x01, 0xE0, // STA $E000; STA $E001
+        0x40, // RTI
+    };
+    const mapper_address = 0xE220;
+    const single_register_routine = [_]u8{
+        0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
+        0x60, // RTS
+    };
+    const mmc3_routine = [_]u8{
+        0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
+        0x0A, 0x8D, 0x01, 0x80, // ASL; STA $8001
+        0xA5, 0x00, 0x4A, 0x8D, 0x00, 0xA0, // LDA $00; LSR; STA $A000
+        0x8D, 0x00, 0xC0, 0x8D, 0x01, 0xE0, // STA $C000; STA $E001
+        0xA6, 0x00, 0xA5, 0x11, 0x9D, 0x00, 0x60, // LDX $00; LDA $11; STA $6000,X
+        0x7D, 0x01, 0x60, 0x85, 0x11, // ADC $6001,X; STA $11
+        0x60, // RTS
+    };
+
+    storage: [max_rom_len]u8 = @splat(0),
+    chr_len: usize = 0,
+
+    /// The code is at the same place in every 16 KB bank, so that it runs whatever the mapper maps.
+    fn init(board: Board) TestGame {
+        var game: TestGame = .{};
+        game.chr_len = if (board.chr == .chr_rom) chr_bank_count * chr_bank_len else 0;
+        var random: std.Random.DefaultPrng = .init(board.mapper);
+        random.fill(game.storage[16..]);
+        game.storage[0..8].* = "NES\x1A".* ++ [4]u8{ prg_bank_count, @intCast(game.chr_len / chr_bank_len), board.mapper << 4, 0 };
+        for (0..prg_bank_count) |bank_index| {
+            const bank = game.storage[16 + bank_index * prg_bank_len ..][0..prg_bank_len];
+            place(bank, reset_address, &reset_program);
+            place(bank, main_loop_address, &main_loop);
+            place(bank, nmi_address, &nmi_handler);
+            place(bank, irq_address, &irq_handler);
+            place(bank, mapper_address, if (board.mapper == 4) &mmc3_routine else &single_register_routine);
+            for ([_]u16{ nmi_address, reset_address, irq_address }, 0..) |address, index| {
+                std.mem.writeInt(u16, bank[0x3FFA + 2 * index ..][0..2], address, .little);
+            }
+        }
+        return game;
+    }
+
+    fn place(bank: *[prg_bank_len]u8, address: u16, code: []const u8) void {
+        @memcpy(bank[address % prg_bank_len ..][0..code.len], code);
+    }
+
+    fn rom(self: *const TestGame) []const u8 {
+        return self.storage[0 .. 16 + prg_bank_count * prg_bank_len + self.chr_len];
+    }
+};
+
+/// Every color, and a different start on every row.
+const test_screenshot: Screenshot = screenshot: {
+    @setEvalBranchQuota(100_000);
+    var screenshot: Screenshot = undefined;
+    for (&screenshot, 0..) |*row, y| {
+        for (row, 0..) |*color, x| color.* = (x + 3 * y) % 64;
+    }
+    break :screenshot screenshot;
+};
+
+fn runFrame(system: *HeadlessNes, frame: usize) void {
+    const buttons: u8 = @truncate(frame *% 37 | 2);
+    system.nes.run_one_frame(.draw, @bitCast(buttons));
+}
+
+fn runFrames(system: *HeadlessNes, count: usize) void {
+    for (0..count) |frame| runFrame(system, frame);
+}
+
+fn load(system: *HeadlessNes, rom: []const u8, bytes: []const u8) !void {
+    const cartridge = try Cartridge.load(rom, &system.cartridge_memory);
+    try system.nes.initFromSave(&system.frontend, cartridge, &system.audio, rom, bytes);
+}
+
+fn saveOf(system: *HeadlessNes, rom: []const u8) [len]u8 {
+    var bytes: [len]u8 = undefined;
+    system.nes.save(rom, &test_screenshot, &bytes);
+    return bytes;
+}
+
+fn discardAudio(system: *HeadlessNes) void {
+    system.frontend.handed_over_samples = .{};
+    system.audio.fill = 0;
+}
+
+fn expectSameAudio(expected: *const HeadlessNes, actual: *const HeadlessNes) !void {
+    try testing.expectEqual(expected.frontend.handed_over_samples.count, actual.frontend.handed_over_samples.count);
+    try testing.expectEqual(
+        expected.frontend.handed_over_samples.checksum.final(),
+        actual.frontend.handed_over_samples.checksum.final(),
+    );
+    try testing.expectEqualSlices(i16, expected.audio.pendingSamples(), actual.audio.pendingSamples());
+}
+
+test "a game restored into a new system continues with the same picture, sound and state on every mapper" {
+    testing.log_level = .err;
+    for (TestGame.boards) |board| {
+        const game: TestGame = .init(board);
+        const rom = game.rom();
+        for ([_]usize{ 1, 77, 150 }) |frames_before_save| {
+            var original: HeadlessNes = undefined;
+            try original.init(rom);
+            runFrames(&original, frames_before_save);
+            const bytes = saveOf(&original, rom);
+            try testing.expectEqualDeep(&test_screenshot, try readScreenshot(&bytes));
+
+            var restored: HeadlessNes = undefined;
+            try restored.init(rom);
+            try load(&restored, rom, &bytes);
+            // A restored game restarts its resampling. The sound is comparable once the original does the same.
+            original.nes.apu.restartResampling(original.nes.total_cpu_cycles);
+            for ([_]*HeadlessNes{ &original, &restored }) |system| {
+                discardAudio(system);
+                system.frontend.drawn_pixels = .init();
+            }
+
+            for (0..80) |frame| {
+                runFrame(&original, frame);
+                runFrame(&restored, frame);
+                try testing.expectEqual(original.frontend.drawn_pixels.final(), restored.frontend.drawn_pixels.final());
+                try testing.expectEqualSlices(u8, &original.nes.internal_ram, &restored.nes.internal_ram);
+            }
+            try expectSameAudio(&original, &restored);
+            try testing.expectEqualSlices(u8, &saveOf(&original, rom), &saveOf(&restored, rom));
+        }
+    }
+}
+
+test "the test game covers the state that is hard to restore" {
+    testing.log_level = .err;
+    const game: TestGame = .init(TestGame.mmc3_board);
+    var system: HeadlessNes = undefined;
+    try system.init(game.rom());
+    runFrames(&system, 77);
+
+    const nes = &system.nes;
+    const mmc3 = &nes.cartridge.mapper.mmc3;
+    try testing.expect(nes.apu.dmc.isActive() and !nes.apu.dmc.silence);
+    try testing.expect(mmc3.scanline_counter.irq_enabled and mmc3.scanline_counter.value > 0);
+    try testing.expect(nes.internal_ram[1] > 0);
+    try testing.expect(mmc3.bank_registers[6] != 0 and mmc3.bank_registers[0] != 0);
+    try testing.expect(nes.cartridge.ppu_memory.currentMirroring() == .vertical);
+    try testing.expect(nes.ppu.w == 1 and nes.controller.shift_register != 0);
+    try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
+}
+
+test "a save made at one sample rate loads at another and the CPU sees the same" {
+    testing.log_level = .err;
+    const game: TestGame = .init(TestGame.mmc3_board);
+    const rom = game.rom();
+    var original: HeadlessNes = undefined;
+    try original.initWithAudio(rom, .{ .sample_rate = 48_000 });
+    runFrames(&original, 77);
+    var restored: HeadlessNes = undefined;
+    try restored.initWithAudio(rom, .{ .sample_rate = 22_050 });
+    try load(&restored, rom, &saveOf(&original, rom));
+
+    runFrames(&original, 80);
+    runFrames(&restored, 80);
+
+    try testing.expectEqualSlices(u8, &saveOf(&original, rom), &saveOf(&restored, rom));
+    const expected_samples = 22_050 * 80 / 60;
+    try testing.expectApproxEqRel(expected_samples, @as(f64, @floatFromInt(restored.producedSampleCount())), 0.01);
+}
+
+/// Makes the checksum valid again after a change to `bytes`.
+fn reseal(bytes: *[len]u8) void {
+    writeU32(bytes, checksum_offset, checksum(bytes));
+}
+
+test "each kind of rejected save has its own error and leaves the running game unchanged" {
+    testing.log_level = .err;
+    const game: TestGame = .init(TestGame.mmc3_board);
+    const rom = game.rom();
+    var system: HeadlessNes = undefined;
+    try system.init(rom);
+    runFrames(&system, 20);
+    const intact = saveOf(&system, rom);
+    runFrames(&system, 20);
+    const before = std.mem.asBytes(&system).*;
+
+    for ([_]usize{ 0, screenshot_offset - 1, screenshot_offset, state_offset, len - 1 }) |truncated_len| {
+        try testing.expectError(error.Damaged, load(&system, rom, intact[0..truncated_len]));
+    }
+    try testing.expectError(error.Damaged, load(&system, rom, &(intact ++ [_]u8{0})));
+    for ([_]usize{ 0, screenshot_offset, rom_crc32_offset, checksum_offset, state_offset, len - 1 }) |offset| {
+        var modified = intact;
+        modified[offset] ^= 0x10;
+        try testing.expectError(error.Damaged, load(&system, rom, &modified));
+    }
+
+    var other_version = intact;
+    writeU32(&other_version, version_offset, format_version + 1);
+    try testing.expectError(error.IncompatibleVersion, load(&system, rom, &other_version));
+    try testing.expectError(error.IncompatibleVersion, load(&system, rom, other_version[0 .. len - 1]));
+
+    const other_game: TestGame = .init(.{ .mapper = 2, .chr = .chr_ram });
+    try testing.expectError(error.WrongGame, load(&system, other_game.rom(), &intact));
+
+    var invalid_values = intact;
+    @memset(invalid_values[state_offset..], 0xFF);
+    reseal(&invalid_values);
+    try testing.expectError(error.Damaged, load(&system, rom, &invalid_values));
+
+    try testing.expectEqualSlices(u8, &before, std.mem.asBytes(&system));
+}
+
+test "no value in the state makes the emulator misbehave, even with a valid checksum" {
+    testing.log_level = .err;
+    const game: TestGame = .init(TestGame.mmc3_board);
+    const rom = game.rom();
+    var system: HeadlessNes = undefined;
+    try system.init(rom);
+    runFrames(&system, 77);
+    const intact = saveOf(&system, rom);
+
+    var rejected: usize = 0;
+    for (0..registers_len) |offset| {
+        // The last one is the address of $4015, where a read runs the APU.
+        for ([_][]const u8{ "\x00", "\x09", "\xFF", "\x15\x40" }) |values| {
+            var modified = intact;
+            @memcpy(modified[state_offset + offset ..][0..values.len], values);
+            reseal(&modified);
+            load(&system, rom, &modified) catch |err| {
+                try testing.expectEqual(error.Damaged, err);
+                rejected += 1;
+                continue;
+            };
+            // The CPU panics on some instructions, which the emulator only guards against for the code of real games.
+            system.nes.cpu.pc = TestGame.main_loop_address;
+            runFrames(&system, 1);
+        }
+    }
+    try testing.expect(rejected > 0);
+}
+
+test "a change to the layout of the state needs a new format version" {
+    testing.log_level = .err;
+    var layout: std.hash.Crc32 = .init();
+    for (TestGame.boards) |board| {
+        const game: TestGame = .init(board);
+        var system: HeadlessNes = undefined;
+        try system.init(game.rom());
+        for (0..FlagPattern.round_count) |round| {
+            fillWithDistinctValues(&system, .{ .round = @intCast(round) });
+            const bytes = saveOf(&system, game.rom());
+            layout.update(bytes[state_offset..]);
+        }
+    }
+    // Increase `format_version` whenever the second value changes, unless only the values of this test changed.
+    try testing.expectEqualDeep(.{ 1, 2809931530 }, .{ format_version, layout.final() });
+}
+
+/// Gives every flag a different sequence of values over all rounds, so that no two flags can be swapped unnoticed.
+const FlagPattern = struct {
+    const round_count = 5;
+
+    round: u3,
+    flag_number: u8 = 0,
+
+    fn next(self: *FlagPattern) bool {
+        self.flag_number += 1;
+        std.debug.assert(self.flag_number < 1 << round_count);
+        return self.flag_number >> self.round & 1 == 1;
+    }
+
+    fn nextBit(self: *FlagPattern) u1 {
+        return @intFromBool(self.next());
+    }
+};
+
+/// Gives the fields of a component different values, so that the encoded state depends on their order and size.
+fn fillWithDistinctValues(system: *HeadlessNes, flag_pattern: FlagPattern) void {
+    var flags = flag_pattern;
+    const nes = &system.nes;
+    nes.total_cpu_cycles = 0x0123_4567_89AB_CDEF;
+    nes.apu.elapsed_cycles = nes.total_cpu_cycles;
+    nes.cpu_lead_dots = 0x0123;
+    nes.controller.shift_register = 0x5A;
+
+    const cpu = &nes.cpu;
+    cpu.pc = 0xC1D2;
+    cpu.a = 0x11;
+    cpu.x = 0x22;
+    cpu.y = 0x33;
+    cpu.s = 0x44;
+    cpu.status = .unpack(@bitCast(@as(u8, 0x69)));
+    cpu.nmi = flags.nextBit();
+    cpu.interrupt_requests = .{ .apu_irq = flags.nextBit(), .mapper_irq = flags.nextBit(), .nmi = flags.nextBit() };
+
+    const ppu = &nes.ppu;
+    ppu.v = @bitCast(@as(u16, 0x2345));
+    ppu.t = @bitCast(@as(u16, 0x1678));
+    ppu.x = 5;
+    ppu.w = flags.nextBit();
+    ppu.ctrl = @bitCast(@as(u8, 0xA1));
+    ppu.mask = @bitCast(@as(u8, 0x1E));
+    ppu.status = @bitCast(@as(u8, 0x40));
+    ppu.oamaddr = 0x55;
+    for (std.mem.asBytes(&ppu.oam), 0..) |*byte, index| byte.* = @intCast(index);
+    for (&ppu.palette, 0..) |*color, index| color.* = @intCast(index + 1);
+    ppu.latch = 0x66;
+    ppu.ppudata_read_latch = 0x77;
+    ppu.odd_frame = flags.next();
+
+    const apu = &nes.apu;
+    apu.sequencer_mode = .FiveSteps;
+    apu.sequence_tick = 0x7654;
+    apu.disable_interrupt = flags.next();
+    apu.frame_interrupt = flags.next();
+    for ([_]*@TypeOf(apu.pulse1){ &apu.pulse1, &apu.pulse2 }, 0..) |pulse, index| {
+        pulse.* = .{
+            .timer = .{ .countdown = 0x1234 },
+            .period = @intCast(0x0321 + index),
+            .envelope = .{ .control = @bitCast(@as(u6, 0x2B)), .start = flags.next(), .divider = 7, .decay_level = 9 },
+            .sweep = .{
+                .enabled = flags.next(),
+                .mode = if (index == 0) .ones_complement else .twos_complement,
+                .shift = 5,
+                .period = 6,
+                .counter = 8,
+            },
+            .length_counter = .{ .count = 0x21, .halted = flags.next(), .enabled = flags.next() },
+            .duty = .three_quarter,
+            .sequencer_step = 4,
+        };
+    }
+    apu.triangle = .{
+        .timer_period = 0x0456,
+        .timer = .{ .countdown = 0x0203 },
+        .linear_counter = 0x31,
+        .linear_counter_reload_value = 0x42,
+        .linear_counter_reload_flag = flags.next(),
+        .control_flag = flags.next(),
+        .length_counter = .{ .count = 0x53, .halted = flags.next(), .enabled = flags.next() },
+        .sequencer_step = 0x1D,
+    };
+    apu.noise = .{
+        .mode = flags.nextBit(),
+        .shift_register = 0x2BCD,
+        .envelope = .{ .control = @bitCast(@as(u6, 0x15)), .start = flags.next(), .divider = 3, .decay_level = 12 },
+        .period = 508,
+        .timer = .{ .countdown = 0x0405 },
+        .length_counter = .{ .count = 0x64, .halted = flags.next(), .enabled = flags.next() },
+    };
+    apu.dmc = .{
+        .timer = .{ .countdown = 0x0106 },
+        .period = 190,
+        .loop = flags.next(),
+        .irq_enabled = flags.next(),
+        .interrupt = flags.next(),
+        .sample_address = 0xC340,
+        .sample_length = 0x0751,
+        .current_address = 0xD467,
+        .bytes_remaining = 0x0258,
+        .sample_buffer = 0x9A,
+        .shift_register = 0xBC,
+        .bits_remaining = 5,
+        .silence = flags.next(),
+        .output = 0x4D,
+    };
+
+    nes.cartridge.ppu_memory.setMirroring(.second_nametable_only);
+    switch (nes.cartridge.mapper) {
+        .nrom => {},
+        .mmc3 => |*mmc3| {
+            mmc3.bank_select = @bitCast(@as(u8, 0xC5));
+            mmc3.bank_registers = .{ 10, 11, 12, 13, 14, 15, 16, 17 };
+            mmc3.scanline_counter = .{ .value = 18, .reload_value = 19, .reload_requested = flags.next(), .irq_enabled = flags.next(), .irq = flags.next() };
+        },
+        inline else => |*mapper| mapper.selected_bank = 13,
+    }
+    @memset(&nes.internal_ram, 1);
+    @memset(&system.cartridge_memory.vram, 2);
+    @memset(&system.cartridge_memory.chr_ram, 3);
+    @memset(&system.cartridge_memory.prg_ram, 4);
+}
+
+test "the screenshot of a save with another format version can be read" {
+    // The place of the screenshot after 8 bytes of identification and 4 bytes of version never changes.
+    const other_version = "NESTSAVE" ++ [_]u8{ 0x39, 0x30, 0, 0 } ++ std.mem.asBytes(&test_screenshot).* ++ "unknown contents";
+    try testing.expectEqualDeep(&test_screenshot, try readScreenshot(other_version));
+
+    try testing.expectError(error.Damaged, readScreenshot(other_version[0 .. screenshot_offset + 1000]));
+    var invalid_color = other_version.*;
+    invalid_color[screenshot_offset] = 64;
+    try testing.expectError(error.Damaged, readScreenshot(&invalid_color));
+}

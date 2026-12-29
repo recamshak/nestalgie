@@ -23,6 +23,10 @@ pub const MMC3 = struct {
     bank_registers: [8]u8 = .{ 0, 2, 4, 5, 6, 7, 0, 1 },
     scanline_counter: ScanlineCounter = .{},
 
+    pub fn transferState(self: *MMC3, stream: anytype) !void {
+        try stream.values(.{ &self.bank_select, &self.bank_registers, &self.scanline_counter });
+    }
+
     pub fn prgWindows(self: *const MMC3) PrgWindows {
         const bank_count = self.prg_rom.len / prg_memory.prg_window_size;
         const switchable = prgRomWindow(self.prg_rom, self.bank_registers[6]);
@@ -68,7 +72,7 @@ pub const MMC3 = struct {
         self.mapChrWindows(ppu_memory);
     }
 
-    fn mapChrWindows(self: *const MMC3, ppu_memory: *PpuMemory) void {
+    pub fn mapChrWindows(self: *const MMC3, ppu_memory: *PpuMemory) void {
         const r = &self.bank_registers;
         const banks = [8]u8{ r[0] & 0xFE, r[0] | 1, r[1] & 0xFE, r[1] | 1, r[2], r[3], r[4], r[5] };
         const swapped_index_bit: usize = if (self.bank_select.swap_pattern_tables) 4 else 0;
@@ -90,6 +94,10 @@ const ScanlineCounter = struct {
     reload_requested: bool = false,
     irq_enabled: bool = false,
     irq: bool = false,
+
+    pub fn transferState(self: *ScanlineCounter, stream: anytype) !void {
+        try stream.values(.{ &self.value, &self.reload_value, &self.reload_requested, &self.irq_enabled, &self.irq });
+    }
 
     fn disableIrq(self: *ScanlineCounter) void {
         self.irq_enabled = false;

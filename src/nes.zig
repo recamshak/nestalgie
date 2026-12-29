@@ -11,23 +11,45 @@ const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
 const FrameVideo = frontend_contract.FrameVideo;
+const save_file = @import("./save_file.zig");
+const state_stream = @import("./state_stream.zig");
 
 const oam_dma_cycles: u32 = 513;
+const internal_ram_len = 2048;
+/// An instruction takes up to 8 cycles, plus an OAM DMA that starts on an odd cycle.
+const max_cpu_lead_dots = (8 + oam_dma_cycles + 1) * dots_per_cpu_cycle;
+
+/// Bytes that `Nes.transferRegisters` encodes, whatever the mapper.
+pub const registers_len = 438;
+/// Length of the state in a save. It is the same for every cartridge.
+pub const state_len = registers_len + internal_ram_len + Cartridge.memories_len;
 
 pub fn Nes(comptime Frontend: type) type {
     comptime frontend_contract.assertValid(Frontend);
     return struct {
         const Self = @This();
         const Cpu = CPU.Nes6502(Self);
+        const Ppu = PPU(Self, Cpu, Frontend);
         const Apu = APU(Cpu, Self, Frontend);
+
+        /// The state that a save has to validate. The field names match those of `Self`, see `transferRegisters`.
+        const Registers = struct {
+            cpu: Cpu,
+            ppu: Ppu,
+            apu: Apu,
+            controller: Controller = .{},
+            cartridge: Cartridge,
+            total_cpu_cycles: u64 = 0,
+            cpu_lead_dots: u32 = 0,
+        };
 
         frontend: *Frontend,
         cpu: Cpu,
-        ppu: PPU(Self, Cpu, Frontend),
+        ppu: Ppu,
         apu: Apu,
         controller: Controller,
         cartridge: Cartridge,
-        internal_ram: [2048]u8 = @splat(0),
+        internal_ram: [internal_ram_len]u8 = @splat(0),
         /// Copy of an instruction whose bytes are not adjacent in memory.
         split_instruction: [CPU.max_instruction_length]u8 = undefined,
         oam_dma_pending: CPU.HotFlag = .clear,
@@ -131,21 +153,86 @@ pub fn Nes(comptime Frontend: type) type {
         /// Initializes in place because components keep pointers into `self`. The game writes its samples to `audio`,
         /// after those it already holds.
         pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) void {
-            self.* = .{
-                .frontend = frontend,
-                .cpu = Cpu{ .bus = self, .status = .{ .interrupt_disable = 1 } },
-                .ppu = PPU(Self, Cpu, Frontend){
-                    .cpu = &self.cpu,
-                    .frontend = frontend,
-                    .bus = self,
-                },
-                .apu = Apu.init(&self.cpu, self, audio),
-                .controller = .{},
-                .cartridge = cartridge,
-            };
+            self.initWithRegisters(frontend, self.powerOnRegisters(frontend, cartridge, audio));
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));
             self.cpu.pc = (pc_hi << 8) | pc_lo;
+        }
+
+        /// Reads nothing from `self`.
+        fn powerOnRegisters(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) Registers {
+            return .{
+                .cpu = .{ .bus = self, .status = .{ .interrupt_disable = 1 } },
+                .ppu = .{ .cpu = &self.cpu, .frontend = frontend, .bus = self },
+                .apu = .init(&self.cpu, self, audio),
+                .cartridge = cartridge,
+            };
+        }
+
+        fn initWithRegisters(self: *Self, frontend: *Frontend, registers: Registers) void {
+            self.* = .{
+                .frontend = frontend,
+                .cpu = registers.cpu,
+                .ppu = registers.ppu,
+                .apu = registers.apu,
+                .controller = registers.controller,
+                .cartridge = registers.cartridge,
+                .total_cpu_cycles = registers.total_cpu_cycles,
+                .cpu_lead_dots = registers.cpu_lead_dots,
+            };
+        }
+
+        /// Writes a save of the game to `bytes`. It must run between two frames. `rom` is the image of the cartridge.
+        pub fn save(self: *Self, rom: []const u8, screenshot: *const save_file.Screenshot, bytes: *[save_file.len]u8) void {
+            std.debug.assert(self.ppu.isBetweenFrames());
+            std.debug.assert(self.apu.elapsed_cycles == self.total_cpu_cycles);
+            const state = save_file.stateBytes(bytes);
+            @memset(state, 0);
+            var encoder: state_stream.Encoder = .{ .bytes = state };
+            transferRegisters(self, &encoder) catch |err| switch (err) {};
+            std.debug.assert(encoder.position == registers_len);
+            self.transferMemories(&encoder);
+            save_file.seal(bytes, rom, screenshot);
+        }
+
+        /// Like `init`, but continues the game from a save. `rom` is the image of `cartridge`. On failure, neither `self` nor
+        /// the memory of the cartridge changes, so that the game they hold can continue.
+        pub fn initFromSave(
+            self: *Self,
+            frontend: *Frontend,
+            cartridge: Cartridge,
+            audio: *AudioOutput(Frontend),
+            rom: []const u8,
+            bytes: []const u8,
+        ) save_file.LoadError!void {
+            var decoder: state_stream.Decoder = .{ .bytes = try save_file.open(bytes, rom) };
+            var registers = self.powerOnRegisters(frontend, cartridge, audio);
+            try transferRegisters(&registers, &decoder);
+            registers.apu.restartResampling(registers.total_cpu_cycles);
+
+            self.initWithRegisters(frontend, registers);
+            self.transferMemories(&decoder);
+        }
+
+        /// `registers` points to a `Registers` or to a `Self`.
+        fn transferRegisters(registers: anytype, stream: anytype) !void {
+            try stream.values(.{
+                &registers.total_cpu_cycles,
+                &registers.cpu_lead_dots,
+                &registers.cpu,
+                &registers.ppu,
+                &registers.apu,
+                &registers.controller,
+                &registers.cartridge,
+            });
+            // The upper half of the range leaves room to count on without an overflow.
+            try stream.require(registers.total_cpu_cycles <= std.math.maxInt(u64) / 2);
+            try stream.require(registers.cpu_lead_dots <= max_cpu_lead_dots);
+        }
+
+        fn transferMemories(self: *Self, stream: anytype) void {
+            stream.memory(&self.internal_ram);
+            self.cartridge.transferMemories(stream);
         }
 
         /// The main loop of frontends that run a single game. `Frontend.swapAudioBuffer` paces it,

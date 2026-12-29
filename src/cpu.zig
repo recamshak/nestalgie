@@ -186,6 +186,18 @@ pub fn Nes6502(comptime Bus: type) type {
         /// The CPU is in a `JMP *` loop, which only an interrupt can leave.
         jumps_to_itself: HotFlag = .clear,
 
+        /// Leaves out `jumps_to_itself`, which the next iteration of the loop sets again.
+        pub fn transferState(self: *Self, stream: anytype) !void {
+            var flags = self.status.pack();
+            const requests = &self.interrupt_requests;
+            var apu_irq = requests.apu_irq;
+            var mapper_irq = requests.mapper_irq;
+            var nmi_requested = requests.nmi;
+            try stream.values(.{ &self.pc, &self.a, &self.x, &self.y, &self.s, &flags, &self.nmi, &apu_irq, &mapper_irq, &nmi_requested });
+            self.status = .unpack(flags);
+            requests.* = .{ .apu_irq = apu_irq, .mapper_irq = mapper_irq, .nmi = nmi_requested };
+        }
+
         pub fn set_nmi(self: *Self, value: u1) void {
             if (self.nmi == 0 and value == 1) {
                 self.interrupt_requests.nmi = 1;
