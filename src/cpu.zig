@@ -14,13 +14,32 @@ pub const StatusFlags = packed struct(u8) {
 
 pub const absolute_jmp_cycles = 3;
 
-/// Devices that hold the shared IRQ line. The CPU sees an IRQ while any of them does.
-const IrqSources = packed struct(u2) {
-    apu: u1 = 0,
-    mapper: u1 = 0,
+/// Stands in for a `bool` in memory that is read for every CPU instruction. Zig 0.17 truncates a loaded `bool` to
+/// `i1`, which LLVM compiles to a redundant mask on Xtensa. The 32-bit tag needs no mask, and
+/// `l32i` loads it with an immediate offset of up to 1020 bytes, which covers `Nes.oam_dma_pending`.
+pub const HotFlag = enum(u32) {
+    clear,
+    set,
 
-    inline fn anyAsserted(self: IrqSources) bool {
-        return @as(u2, @bitCast(self)) != 0;
+    /// LLVM compiles `self != .clear` to faster Xtensa code than `self == .set` in the loop of `Nes.runCpuUntil`.
+    pub inline fn isSet(self: HotFlag) bool {
+        return self != .clear;
+    }
+};
+
+/// Covers a whole byte, so that the check before every instruction needs no mask, for the same reason as `HotFlag`.
+const InterruptRequests = packed struct(u8) {
+    /// The APU and the mapper hold the shared IRQ line. The CPU sees an IRQ while any of them does.
+    apu_irq: u1 = 0,
+    mapper_irq: u1 = 0,
+    /// Set by a rising edge of the NMI line and held until the CPU enters the NMI handler.
+    /// It has the bit position of `StatusFlags.interrupt_disable`, so that `hasPendingInterrupt` tests both with the
+    /// same mask register on Xtensa.
+    nmi: u1 = 0,
+    _pad: u5 = 0,
+
+    inline fn any(self: InterruptRequests) bool {
+        return @as(u8, @bitCast(self)) != 0;
     }
 };
 
@@ -47,31 +66,30 @@ pub fn Nes6502(comptime Bus: type) type {
         s: u8 = 0xFD,
         status: StatusFlags = StatusFlags{},
 
-        irq_sources: IrqSources = .{},
         nmi: u1 = 0,
-
-        nmi_triggered: bool = false,
+        interrupt_requests: InterruptRequests = .{},
         /// The CPU is in a `JMP *` loop, which only an interrupt can leave.
-        jumps_to_itself: bool = false,
+        jumps_to_itself: HotFlag = .clear,
 
         pub fn set_nmi(self: *Self, value: u1) void {
             if (self.nmi == 0 and value == 1) {
-                self.nmi_triggered = true;
+                self.interrupt_requests.nmi = 1;
             }
             self.nmi = value;
         }
 
         /// Whether every following instruction is the same absolute `JMP` until the next interrupt.
         pub inline fn isIdle(self: *const Self) bool {
-            return self.jumps_to_itself and !self.hasPendingInterrupt();
+            return self.jumps_to_itself.isSet() and !self.hasPendingInterrupt();
         }
 
-        pub fn set_irq(self: *Self, comptime source: std.meta.FieldEnum(IrqSources), value: u1) void {
-            @field(self.irq_sources, @tagName(source)) = value;
+        pub fn set_irq(self: *Self, comptime source: enum { apu_irq, mapper_irq }, value: u1) void {
+            @field(self.interrupt_requests, @tagName(source)) = value;
         }
 
         inline fn hasPendingInterrupt(self: *const Self) bool {
-            return self.nmi_triggered or (self.irq_sources.anyAsserted() and self.status.interrupt_disable == 0);
+            const requests = self.interrupt_requests;
+            return requests.any() and (requests.nmi == 1 or self.status.interrupt_disable == 0);
         }
 
         pub const stp = Operation{ op_stp, null, 0 };
@@ -407,9 +425,9 @@ pub fn Nes6502(comptime Bus: type) type {
 
         /// An NMI has priority over an IRQ.
         noinline fn enterInterrupt(self: *Self) u8 {
-            const vector: u16, const cycle_count: u8 = if (self.nmi_triggered) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
-            self.nmi_triggered = false;
-            self.jumps_to_itself = false;
+            const vector: u16, const cycle_count: u8 = if (self.interrupt_requests.nmi == 1) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
+            self.interrupt_requests.nmi = 0;
+            self.jumps_to_itself = .clear;
             self.push_u16(self.pc);
             self.push_u8(@bitCast(self.status));
             self.status.b = 0;
@@ -611,7 +629,7 @@ pub fn Nes6502(comptime Bus: type) type {
         fn op_jmp(self: *Self, comptime op_code: u8) u8 {
             const instruction_address = self.pc -% 1;
             const address = self.read_next_u16();
-            self.jumps_to_itself = address == instruction_address;
+            self.jumps_to_itself = if (address == instruction_address) .set else .clear;
             self.pc = address;
             return cycles(op_code);
         }

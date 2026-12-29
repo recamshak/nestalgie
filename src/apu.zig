@@ -244,7 +244,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         /// The APU drives the CPU IRQ line while its frame or DMC IRQ flag is set.
         fn updateIrqLine(self: *Self) void {
-            self.cpu.set_irq(.apu, @intFromBool(self.frame_interrupt or self.dmc.interrupt));
+            self.cpu.set_irq(.apu_irq, @intFromBool(self.frame_interrupt or self.dmc.interrupt));
         }
 
         fn writeStatus(self: *Self, value: StatusPayload) void {
@@ -453,10 +453,10 @@ test "the frame IRQ is up by the end of the scanline that runs past its cycle" {
     var system: HeadlessNes = undefined;
     try initIdleSystem(&system);
     while (system.nes.total_cpu_cycles < 29830) {
-        try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+        try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
         _ = system.nes.runScanline(.draw);
     }
-    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.apu_irq);
 }
 
 test "the APU is caught up at the end of every scanline of drawn and skipped frames" {
@@ -487,12 +487,12 @@ fn expectSequencerClocks(system: *HeadlessNes, before_first: SequencerClocks, ex
         apu.catchUp(after.cycle - 1);
         try std.testing.expectEqual(before.decay_level, apu.pulse1.envelope.volume());
         try std.testing.expectEqual(before.length_counter, apu.pulse1.length_counter.count);
-        try std.testing.expectEqual(before.irq, system.nes.cpu.irq_sources.apu);
+        try std.testing.expectEqual(before.irq, system.nes.cpu.interrupt_requests.apu_irq);
 
         apu.catchUp(after.cycle);
         try std.testing.expectEqual(after.decay_level, apu.pulse1.envelope.volume());
         try std.testing.expectEqual(after.length_counter, apu.pulse1.length_counter.count);
-        try std.testing.expectEqual(after.irq, system.nes.cpu.irq_sources.apu);
+        try std.testing.expectEqual(after.irq, system.nes.cpu.interrupt_requests.apu_irq);
         before = after;
     }
 }
@@ -557,7 +557,7 @@ test "the 5-step sequence never raises the frame IRQ" {
     try system.init(&rom);
     for (0..10) |_| system.nes.run_one_frame(.draw, .{});
     try std.testing.expectEqual(.FiveSteps, system.nes.apu.sequencer_mode);
-    try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
 }
 
 test "the inhibit bit of $4017 keeps the 4-step frame IRQ from being raised" {
@@ -569,7 +569,7 @@ test "the inhibit bit of $4017 keeps the 4-step frame IRQ from being raised" {
     try system.init(&rom);
     for (0..10) |_| system.nes.run_one_frame(.draw, .{});
     try std.testing.expectEqual(.FourSteps, system.nes.apu.sequencer_mode);
-    try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
 }
 
 test "setting the inhibit bit clears a raised frame IRQ" {
@@ -577,9 +577,9 @@ test "setting the inhibit bit clears a raised frame IRQ" {
     try initIdleSystem(&system);
     const apu = &system.nes.apu;
     apu.catchUp(29830);
-    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.apu_irq);
     apu.writeRegister(29830, 0x4017, 0x40);
-    try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
 }
 
 /// Writes `level` to `$4011` at `write_offset` cycles into the second sample window and returns that window's sample.
@@ -634,18 +634,18 @@ test "reading $4015 reports active length counters and the DMC, and clears only 
     // Output steps of the fastest rate happen at cycles 1, 55, 109, ...
     const dmc_finish_cycle = 1 + 54 * (8 * 16 - 1);
     try std.testing.expectEqual(0x1A, apu.readStatus(dmc_finish_cycle - 1));
-    try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
     try std.testing.expectEqual(0x8A, apu.readStatus(dmc_finish_cycle));
-    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.apu_irq);
 
     try std.testing.expectEqual(0xCA, apu.readStatus(29830));
     try std.testing.expectEqual(0x8A, apu.readStatus(29830));
-    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.apu_irq);
 
     // Writing $4015 clears the DMC IRQ flag.
     apu.writeRegister(29830, 0x4015, 0x0A);
     try std.testing.expectEqual(0x0A, apu.readStatus(29830));
-    try std.testing.expectEqual(0, system.nes.cpu.irq_sources.apu);
+    try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
 }
 
 const PulseRegisters = struct { control: u16, timer_high: u16, status_bit: u8 };

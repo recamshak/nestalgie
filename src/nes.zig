@@ -27,7 +27,7 @@ pub fn Nes(comptime Frontend: type) type {
         controller: Controller,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
-        oam_dma_pending: bool = false,
+        oam_dma_pending: CPU.HotFlag = .clear,
         total_cpu_cycles: u64 = 0,
         /// PPU dots the CPU has run since the start of the current scanline. The excess carries into the next scanline.
         cpu_lead_dots: u32 = 0,
@@ -76,7 +76,7 @@ pub fn Nes(comptime Frontend: type) type {
                 0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
                 0x4014 => {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
-                    self.oam_dma_pending = true;
+                    self.oam_dma_pending = .set;
                 },
                 0x4016 => self.controller.latch(),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
@@ -96,7 +96,7 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         fn updateMapperIrq(self: *Self) void {
-            self.cpu.set_irq(.mapper, @intFromBool(self.cartridge.irq()));
+            self.cpu.set_irq(.mapper_irq, @intFromBool(self.cartridge.irq()));
         }
 
         fn oamDmaSource(self: *const Self, page: u8) [*]const u8 {
@@ -190,8 +190,8 @@ pub fn Nes(comptime Frontend: type) type {
         /// APU register writes take effect at the first cycle of the instruction.
         pub fn stepCpu(self: *Self) u32 {
             var cycles: u32 = self.cpu.execute_next_op();
-            if (self.oam_dma_pending) {
-                self.oam_dma_pending = false;
+            if (self.oam_dma_pending.isSet()) {
+                self.oam_dma_pending = .clear;
                 // The DMA waits one extra cycle to start on an even (get) cycle.
                 const starts_on_odd_cycle = (self.total_cpu_cycles + cycles) % 2 == 1;
                 cycles += oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
@@ -365,7 +365,7 @@ test "the CPU ignores the IRQ line while its interrupt disable flag is set" {
 
     system.nes.run_one_frame(.draw, .{});
 
-    try std.testing.expectEqual(1, system.nes.cpu.irq_sources.mapper);
+    try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.mapper_irq);
     try std.testing.expectEqual(0, system.nes.internal_ram[0]);
 }
 
