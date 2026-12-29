@@ -93,15 +93,13 @@ pub const Cartridge = struct {
             7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
             else => return CartridgeError.UnsupportedMapper,
         };
+        const mirroring = if (mapper == .axrom) AXROM.power_on_mirroring else ines.mirroring;
         return .{
             .mapper = mapper,
             .prg_windows = switch (mapper) {
                 inline else => |*m| m.prgWindows(),
             },
-            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, switch (mapper) {
-                .axrom => AXROM.power_on_mirroring,
-                else => ines.mirroring,
-            }),
+            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, mirroring),
         };
     }
 };

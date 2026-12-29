@@ -94,7 +94,8 @@ const scroll_update_dot = 257;
 /// Dot at which the sprite pattern fetches clock the scanline counter of MMC3. This holds when the background uses the
 /// pattern table at $0000 and the sprites use the one at $1000.
 const scanline_counter_dot = 260;
-/// Last dot of the pre-render scanline at which the PPU copies the vertical scroll from `t` to `v`.
+/// Last dot of the pre-render scanline at which the PPU copies the vertical scroll from `t` to `v`. The horizontal
+/// scroll is copied at the same time, although the hardware copies it at dot 257, because that saves one step.
 const scroll_reload_dot = 304;
 /// An instruction with absolute addressing accesses a PPU register in its fourth cycle. The CPU runs whole
 /// instructions, so an event in the middle of a scanline applies to those that start this many dots before it.
@@ -397,7 +398,7 @@ pub fn PPU(
                 self.evaluateSprites();
                 // On a skipped scanline only sprite 0 hit needs the background, so one without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
-                // mapper does not watch the fetched addresses, which holds for NROM, UxROM, CNROM and AxROM but not for MMC2.
+                // mapper does not watch the fetched addresses, unlike MMC2.
                 // MMC3 watches them, but the `scanline_counter` event stands in for that.
                 const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {
@@ -581,7 +582,6 @@ pub fn PPU(
                     }
                     return self.stepToScrollUpdate();
                 },
-                // post-render and vblank
                 240...260 => {
                     if (self.scanline == first_vblank_scanline) {
                         self.status.vblank = 1;
@@ -591,7 +591,6 @@ pub fn PPU(
                     self.scanline += 1;
                     return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == pre_render_scanline) .frame else .scanline };
                 },
-                // pre-render
                 pre_render_scanline => {
                     self.status.vblank = 0;
                     self.status.sprite_0_hit = 0;

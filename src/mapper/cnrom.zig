@@ -7,7 +7,7 @@ pub const CNROM = struct {
     prg_rom: []const u8,
 
     pub fn prgWindows(self: *const CNROM) prg_memory.PrgWindows {
-        return prg_memory.prgBankWindows(self.prg_rom, 0);
+        return prg_memory.prg32KbWindows(self.prg_rom, 0);
     }
 
     pub fn write_u8(_: *CNROM, value: u8, ppu_memory: *PpuMemory) void {
