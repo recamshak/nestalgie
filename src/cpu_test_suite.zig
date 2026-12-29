@@ -66,12 +66,14 @@ fn opCodesRunning(comptime Cpu: type, comptime operation: std.meta.Tag(@TypeOf(C
     return runs_operation;
 }
 
-/// The hardware accesses the bus in every cycle. `Nes6502` leaves out the reads whose value the hardware discards,
-/// and `instructionAt` records no events.
+/// The hardware accesses the bus in every cycle. `Nes6502` leaves out the reads whose value the hardware discards
+/// and the first of two writes to the same address, and `instructionAt` records no events.
 fn expectBusEvents(hardware: []const BusEvent, actual: []const BusEvent) !void {
     var remaining = actual;
-    for (hardware) |event| {
+    for (hardware, 1..) |event, next_index| {
         const address, const value, const kind = event;
+        const is_overwritten = next_index < hardware.len and hardware[next_index].@"0" == address and std.mem.eql(u8, hardware[next_index].@"2", "write");
+        if (is_overwritten and std.mem.eql(u8, kind, "write")) continue;
         if (remaining.len > 0 and remaining[0].@"0" == address and remaining[0].@"1" == value and std.mem.eql(u8, remaining[0].@"2", kind)) {
             remaining = remaining[1..];
         } else if (std.mem.eql(u8, kind, "write")) {

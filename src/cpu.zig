@@ -105,8 +105,9 @@ fn joinBytes(lo: u8, hi: u8) u16 {
     return @as(u16, hi) << 8 | lo;
 }
 
-/// Leaves out the bus reads whose value the hardware discards. A game that relies on the side effect of such a read of a
-/// register, for example the `$2007` read of an indexed access that crosses a page, does not run correctly.
+/// Leaves out the bus reads whose value the hardware discards, and the write of the unmodified value that precedes the
+/// result of a read-modify-write instruction. A game that relies on the side effect of such an access to a register, for
+/// example the `$2007` read of an indexed access that crosses a page, does not run correctly.
 ///
 /// `Bus` provides `read_u8`, `write_u8` and `instructionAt`.
 pub fn Nes6502(comptime Bus: type) type {
@@ -550,9 +551,7 @@ pub fn Nes6502(comptime Bus: type) type {
                         return 0;
                     }
                     const address = self.effectiveAddress(mode, instruction).address;
-                    const value = self.read_u8(address);
-                    self.write_u8(address, value);
-                    self.write_u8(address, apply(self, value));
+                    self.write_u8(address, apply(self, self.read_u8(address)));
                     return 0;
                 },
                 .store => |register| {
