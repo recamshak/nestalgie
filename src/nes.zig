@@ -205,7 +205,7 @@ pub fn Nes(comptime Frontend: type) type {
             rom: []const u8,
             bytes: []const u8,
         ) save_file.LoadError!void {
-            var decoder: state_stream.Decoder = .{ .bytes = try save_file.open(bytes, rom) };
+            var decoder: state_stream.Decoder = .{ .bytes = try save_file.open(bytes, save_file.romCrc32(rom)) };
             var registers = self.powerOnRegisters(frontend, cartridge, audio);
             try transferRegisters(&registers, &decoder);
             registers.apu.restartResampling(registers.total_cpu_cycles);

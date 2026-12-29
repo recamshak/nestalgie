@@ -8,8 +8,10 @@ const FolderListing = frontend_contract.FolderListing;
 const LoopControl = frontend_contract.LoopControl;
 const Menu = @import("./menu.zig");
 const Nes = @import("./nes.zig").Nes;
+const SaveBrowser = @import("./save_browser.zig");
 const SaveFolder = @import("./save_folder.zig");
 const save_file = @import("./save_file.zig");
+const screenshot_view = @import("./screenshot_view.zig");
 
 const menu_frames_per_second = 60;
 
@@ -31,6 +33,8 @@ pub fn MainLoop(comptime Frontend: type) type {
         audio: AudioOutput(Frontend),
         screen: Screen = .menu,
         menu: Menu,
+        /// Replaces the menu on the menu screen while the player browses the saves of a game.
+        save_browser: ?SaveBrowser = null,
         /// Hides the buttons from the menu and the game after a switch between them or a disconnection of the
         /// controller, until all are released.
         waiting_for_release: bool = true,
@@ -45,8 +49,8 @@ pub fn MainLoop(comptime Frontend: type) type {
         nes: Nes(Frontend) = undefined,
 
         /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the file
-        /// names and the ROM, or two ROMs while a game replaces another. It also holds a save while it is written or read, and
-        /// the screenshot of the save while it is written. Call `openMenu` or `startGame` before `run`.
+        /// names and the ROM, or two ROMs while a game replaces another or while the saves of a game are opened. It also
+        /// holds the displayed save, or a save and its screenshot while they are written. Call `openMenu` or `startGame` before `run`.
         pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput(Frontend)) void {
             self.* = .{
                 .frontend = frontend,
@@ -57,6 +61,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            self.closeSaveBrowser();
             self.menu.deinit();
             self.allocator.free(self.rom);
             self.allocator.free(self.rom_path);
@@ -69,8 +74,14 @@ pub fn MainLoop(comptime Frontend: type) type {
         }
 
         fn switchTo(self: *Self, screen: Screen) void {
+            self.closeSaveBrowser();
             self.screen = screen;
             self.waitForRelease();
+        }
+
+        fn closeSaveBrowser(self: *Self) void {
+            if (self.save_browser) |*browser| browser.deinit();
+            self.save_browser = null;
         }
 
         fn waitForRelease(self: *Self) void {
@@ -88,7 +99,8 @@ pub fn MainLoop(comptime Frontend: type) type {
             try self.replaceGame(path, null);
         }
 
-        /// Continues the game from `save`, or starts it from a cold start without one.
+        /// Continues the game from `save`, or starts it from a cold start without one. On success, this closes the save
+        /// browser, which can own `path` and `save`.
         fn replaceGame(self: *Self, path: []const u8, save: ?[]const u8) !void {
             std.debug.assert(self.screen == .menu);
             const rom_path = try self.allocator.dupe(u8, path);
@@ -117,16 +129,18 @@ pub fn MainLoop(comptime Frontend: type) type {
                 var buttons = self.fetchButtons();
                 const lost_controller = was_connected and !self.controller_connected;
                 if (lost_controller and self.screen == .game) self.openMenu();
-                const shortcut = self.releasedShortcut(buttons);
+                const released = self.releasedShortcutButton(buttons);
                 if (buttons.select == 1 and buttons.start == 1) {
                     self.toggleMenu();
                     buttons = .{};
                 }
                 switch (self.screen) {
-                    .menu => if (shortcut == .save and self.isGameLoaded())
+                    .menu => if (self.save_browser) |*browser|
+                        self.runSaveBrowserFrame(browser, buttons, released == .start)
+                    else if (released == .select and self.isGameLoaded())
                         self.runSaveFrame()
                     else
-                        self.runMenuFrame(buttons, shortcut == .load),
+                        self.runMenuFrame(buttons, released == .start),
                     .game => self.nes.runFrontendFrame(buttons),
                 }
             }
@@ -145,7 +159,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         }
 
         /// Acts on the release so that Select+Start does not trigger a shortcut, whichever button is pressed or released first.
-        fn releasedShortcut(self: *Self, buttons: Controller.Status) ?enum { save, load } {
+        fn releasedShortcutButton(self: *Self, buttons: Controller.Status) ?enum { select, start } {
             const pressed = self.pressed_shortcut_buttons;
             if (buttons.select == 1 or buttons.start == 1) {
                 self.pressed_shortcut_buttons = .{ .select = pressed.select | buttons.select, .start = pressed.start | buttons.start };
@@ -153,7 +167,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             }
             self.pressed_shortcut_buttons = .{};
             if (pressed.select == pressed.start) return null;
-            return if (pressed.select == 1) .save else .load;
+            return if (pressed.select == 1) .select else .start;
         }
 
         fn toggleMenu(self: *Self) void {
@@ -163,43 +177,60 @@ pub fn MainLoop(comptime Frontend: type) type {
             }
         }
 
-        fn runMenuFrame(self: *Self, buttons: Controller.Status, loads_newest_save: bool) void {
+        fn runMenuFrame(self: *Self, buttons: Controller.Status, opens_saves: bool) void {
             if (self.frontend.drawNextFrame()) {
                 self.menu.draw(self.frontend, self.controller_connected);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            if (loads_newest_save) {
-                if (self.menu.selectedGame()) |file_name| self.startFromMenu(file_name, .newest_save);
+            if (opens_saves) {
+                if (self.menu.selectedGame()) |file_name| self.openSaveBrowser(file_name) catch |err| {
+                    std.log.warn("cannot browse the saves of '{s}': {t}", .{ file_name, err });
+                    self.menu.showStartError(err);
+                };
                 return;
             }
             switch (self.menu.update(buttons)) {
                 .none => {},
                 .reload => self.menu.load(self.frontend),
-                .start => |file_name| self.startFromMenu(file_name, .cold_start),
+                .start => |file_name| self.startFromMenu(file_name) catch |err| {
+                    std.log.warn("cannot start '{s}': {t}", .{ file_name, err });
+                    self.menu.showStartError(err);
+                },
             }
         }
 
-        const StartingPoint = enum { cold_start, newest_save };
-
-        fn startFromMenu(self: *Self, file_name: []const u8, starting_point: StartingPoint) void {
-            self.startSelectedGame(file_name, starting_point) catch |err| {
-                std.log.warn("cannot start '{s}' from {t}: {t}", .{ file_name, starting_point, err });
-                self.menu.showStartError(err);
-            };
+        fn startFromMenu(self: *Self, file_name: []const u8) !void {
+            const path = try self.pathInMenu(file_name);
+            defer self.allocator.free(path);
+            try self.startGame(path);
         }
 
-        fn startSelectedGame(self: *Self, file_name: []const u8, starting_point: StartingPoint) !void {
-            const path = try std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
+        fn openSaveBrowser(self: *Self, file_name: []const u8) !void {
+            const path = try self.pathInMenu(file_name);
             defer self.allocator.free(path);
-            switch (starting_point) {
-                .cold_start => try self.startGame(path),
-                .newest_save => {
-                    const folder: SaveFolder = try .init(self.allocator, path);
-                    defer folder.deinit();
-                    const save = try folder.readNewest(self.frontend);
-                    defer self.allocator.free(save);
-                    try self.replaceGame(path, save);
+            self.save_browser = try .init(self.frontend, self.allocator, path);
+            self.menu.message = null;
+            self.waitForRelease();
+        }
+
+        /// The caller frees the result with `allocator`.
+        fn pathInMenu(self: *Self, file_name: []const u8) ![]u8 {
+            return std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
+        }
+
+        fn runSaveBrowserFrame(self: *Self, browser: *SaveBrowser, buttons: Controller.Status, start_released: bool) void {
+            if (self.frontend.drawNextFrame()) {
+                browser.draw(self.frontend, self.controller_connected, self.isGameLoaded());
+                self.frontend.presentFrame();
+            }
+            self.playSilentFrame();
+            switch (if (start_released) browser.loadAction() else browser.update(self.frontend, buttons)) {
+                .none => {},
+                .close => self.switchTo(.menu),
+                .load => self.replaceGame(browser.rom_path, browser.save) catch |err| {
+                    std.log.warn("cannot load a save of '{s}': {t}", .{ browser.rom_path, err });
+                    browser.showStartError(err);
                 },
             }
         }
@@ -219,7 +250,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             defer self.allocator.destroy(buffers);
             try self.captureMutedFrame(&buffers.screenshot);
             if (self.frontend.drawNextFrame()) {
-                self.drawScreenshot(&buffers.screenshot);
+                screenshot_view.draw(self.frontend, &buffers.screenshot, &.{});
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
@@ -238,15 +269,6 @@ pub fn MainLoop(comptime Frontend: type) type {
             defer self.audio = audible;
             self.audio = .init(self.frontend, audible.sample_rate, discarded_samples);
             self.nes.captureFrame(screenshot);
-        }
-
-        fn drawScreenshot(self: *Self, screenshot: *const save_file.Screenshot) void {
-            const visible = frontend_contract.visibleScanlineRange(Frontend);
-            for (visible.first..@as(usize, visible.last) + 1) |y| {
-                const pixels = self.frontend.beginScanline(@intCast(y));
-                for (pixels, screenshot[y]) |*pixel, color_index| pixel.* = self.frontend.palette[color_index];
-                self.frontend.endScanline(@intCast(y));
-            }
         }
 
         fn playSilentFrame(self: *Self) void {
@@ -487,6 +509,25 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
 
         fn expectLine(self: *Self, index: usize, text: []const u8) !void {
             try std.testing.expectEqualStrings(text, (try self.line(index)).text);
+        }
+
+        /// Expects the whole picture to be `screenshot`, or black without one, with only these two texts over it.
+        fn expectBrowser(self: *const Self, screenshot: ?*const save_file.Screenshot, position: []const u8, bottom_text: []const u8) !void {
+            var expected: save_file.Screenshot = if (screenshot) |pixels| pixels.* else @splat(@splat(SystemFrontend.black));
+            for ([_]struct { usize, []const u8 }{ .{ 8, position }, .{ 224, bottom_text } }) |placed| {
+                const top, const text = placed;
+                for (text, 0..) |char, column| for (font.glyph(char), 0..) |bits, y| for (0..8) |x| {
+                    const is_ink = bits >> @intCast(x) & 1 == 1;
+                    expected[top + y][8 + column * 8 + x] = if (is_ink) SystemFrontend.white else SystemFrontend.black;
+                };
+            }
+            for (&expected, &self.frontend.picture) |*row, *drawn| try std.testing.expectEqualSlices(u8, row, drawn);
+        }
+
+        /// The last frame draws the browser, which opens when Start is released.
+        fn openSaves(self: *Self) void {
+            self.press(start);
+            self.hold(.{}, 1);
         }
 
         fn expectSelected(self: *Self, index: usize, text: []const u8) !void {
@@ -1028,7 +1069,7 @@ const tone_and_colors = [_]u8{
     0x4C, 0x14, 0xC1, // JMP $C114
 };
 
-test "Select saves the running game, whatever is highlighted, and Start loads its newest save after a restart" {
+test "Select saves the running game, whatever is highlighted, and its newest save loads after a restart" {
     const rom = buildRom(0, 1, &record_a_presses);
     var system: TestSystem = undefined;
     system.openMenu(&.{ .{ .name = "Castlevania.nes", .contents = &rom }, .{ .name = "other.nes" } });
@@ -1053,9 +1094,8 @@ test "Select saves the running game, whatever is highlighted, and Start loads it
     try system.expectLine(27, "A:start Sel+Start:resume");
 
     system.restart();
-    system.hold(start, 1);
-    try std.testing.expectEqual(.menu, system.main_loop.screen);
-    system.hold(.{}, 1);
+    system.openSaves();
+    system.hold(.{ .a = 1 }, 1);
     try std.testing.expectEqual(.game, system.main_loop.screen);
     try std.testing.expectEqualSlices(u8, &.{ 1, reads_at_save }, ram[0..2]);
 }
@@ -1069,10 +1109,9 @@ test "a game loaded from a save receives no buttons until all of them are releas
     system.press(select_start);
     system.press(select);
 
-    system.hold(start, 1);
-    system.hold(.{ .right = 1 }, 1);
+    system.openSaves();
+    system.hold(.{ .a = 1 }, 3);
     try std.testing.expectEqual(.game, system.main_loop.screen);
-    system.hold(.{ .right = 1, .a = 1 }, 2);
     const ram = &system.main_loop.nes.internal_ram;
     try std.testing.expectEqual(0, ram[0]);
     system.hold(.{}, 1);
@@ -1080,7 +1119,7 @@ test "a game loaded from a save receives no buttons until all of them are releas
     try std.testing.expectEqual(1, ram[0]);
 }
 
-test "Start loads a save while another game is running, and saving afterwards numbers the saves of the loaded game" {
+test "a save loads while another game is running, and saving afterwards numbers the saves of the loaded game" {
     const first = buildRom(0, 1, &.{ 0xA9, 0x11, 0x85, 0x02, 0x4C, 0x04, 0xC1 }); // LDA #$11; STA $02; JMP *
     const second = buildRom(4, 1, &.{ 0xA9, 0x22, 0x85, 0x02, 0x4C, 0x04, 0xC1 }); // LDA #$22; STA $02; JMP *
     var system: TestSystem = undefined;
@@ -1095,6 +1134,7 @@ test "Start loads a save while another game is running, and saving afterwards nu
     try std.testing.expectEqual(0x22, ram[2]);
 
     system.press(select_start);
+    system.openSaves();
     system.press(start);
     try std.testing.expectEqual(.game, system.main_loop.screen);
     try std.testing.expectEqual(0x11, ram[2]);
@@ -1262,40 +1302,223 @@ test "a failed write shows an error, and the game resumes" {
     try std.testing.expect(system.main_loop.nes.total_cpu_cycles > cycles_before_resume);
 }
 
-test "each kind of unusable save shows its own message, and the game resumes" {
-    const rom = buildRom(0, 1, &record_a_presses);
-    const other = buildRom(0, 1, &tone_and_colors);
+/// Starts the first game of the menu and saves it `count` times, with a frame of the game before each save.
+fn saveTimes(system: *TestSystem, count: usize) void {
+    system.press(.{ .a = 1 });
+    for (0..count) |_| {
+        system.press(select_start);
+        system.press(select);
+        system.press(select_start);
+    }
+    system.press(select_start);
+}
+
+fn screenshotOf(save: []const u8) *const save_file.Screenshot {
+    return save_file.readScreenshot(save) catch unreachable;
+}
+
+const browser_hints = "A: load  B: back  U/D: browse";
+const browser_hints_in_game = "A:load B:back Sel+Start:resume";
+
+test "the save browser opens on the newest save, Up and Down stop at the ends, and Start loads the displayed save" {
+    const rom = buildRom(0, 1, &tone_and_colors);
     var system: TestSystem = undefined;
-    system.openMenu(&.{ .{ .name = "1.nes", .contents = &rom }, .{ .name = "2.nes", .contents = &other } });
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
     defer system.deinit();
+    saveTimes(&system, 10);
+    const files = system.frontend.written_files.items;
+    const ram = &system.main_loop.nes.internal_ram;
+
+    system.restart();
+    system.hold(start, 1);
+    try system.expectLine(0, "My games");
+    system.hold(.{}, 2);
+    const newest = screenshotOf(files[9].contents);
+    try system.expectBrowser(newest, "1/10", browser_hints);
+    system.press(.{ .up = 1 });
+    try system.expectBrowser(newest, "1/10", browser_hints);
+    system.press(.{ .down = 1 });
+    try system.expectBrowser(screenshotOf(files[8].contents), "2/10", browser_hints);
+    for (0..10) |_| system.press(.{ .down = 1 });
+    try system.expectBrowser(screenshotOf(files[0].contents), "10/10", browser_hints);
+    system.press(.{ .up = 1 });
+    try system.expectBrowser(screenshotOf(files[1].contents), "9/10", browser_hints);
+
+    system.hold(start, 1);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.hold(.{}, 1);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    const saved_ram = files[1].contents[save_file.len - Cartridge.memories_len - ram.len ..][0..ram.len];
+    try std.testing.expectEqualSlices(u8, saved_ram, ram);
+}
+
+test "B returns from the save browser to the same folder, highlighted game and scroll position" {
+    var names: [40][6]u8 = undefined;
+    var files: [40]TestFrontend.File = undefined;
+    for (&names, &files, 0..) |*name, *file, i| {
+        file.* = .{ .name = try std.fmt.bufPrint(name, "{d:0>2}.nes", .{i}) };
+    }
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games" },
+        .{ .path = "games/a", .files = &files },
+        .{ .path = "games/a/.save/28", .files = &.{.{ .name = "1.sav" }} },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    for (0..30) |_| system.press(.{ .down = 1 });
+    for (0..2) |_| system.press(.{ .up = 1 });
+    system.openSaves();
+    try system.expectBrowser(null, "1/1", "Damaged save");
+
+    system.hold(.{ .b = 1 }, 3);
+    system.hold(.{}, 1);
+
+    try system.expectLine(0, "a");
+    try system.expectLine(2, "07");
+    try system.expectSelected(23, "28");
+    try system.expectLine(27, "A: start  B: up  L/R: page");
+}
+
+test "each kind of unusable save shows its error and cannot be loaded, and the others can be browsed" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    const other = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{ .{ .name = "1.nes", .contents = &rom }, .{ .name = "2.nes", .contents = &other } } },
+        .{ .path = "games/.save/2", .files = &.{ .{ .name = "2.sav", .contents = null }, .{ .name = "3.sav", .contents = "NESTSAVE" } } },
+    });
+    defer system.deinit();
+    saveTimes(&system, 1);
+    const save = system.frontend.written_files.items[0].contents;
+    system.press(.{ .down = 1 });
     system.press(.{ .a = 1 });
     system.press(select_start);
     system.press(select);
-    const save = system.frontend.written_files.items[0].contents;
-    const cycles = system.main_loop.nes.total_cpu_cycles;
-
+    const usable = system.frontend.written_files.items[1].contents;
     const version_offset = 8;
-    for ([_]struct { usize, []const u8 }{
-        .{ version_offset, "Save of another version" },
-        .{ save.len - 1, "Damaged save" },
-    }) |case| {
-        const offset, const message = case;
-        save[offset] ^= 0x10;
-        system.press(start);
-        system.hold(.{}, 1);
-        try system.expectLine(27, message);
-        save[offset] ^= 0x10;
-    }
-    try system.frontend.writeFile("games/.save/2/1.sav", save);
+    save[version_offset] ^= 0x10;
+    try system.frontend.writeFile("games/.save/2/5.sav", save);
+    save[version_offset] ^= 0x10;
+    try system.frontend.writeFile("games/.save/2/6.sav", save);
+    save[save.len - 1] ^= 0x10;
+    try system.frontend.writeFile("games/.save/2/7.sav", save);
+    const cycles = system.main_loop.nes.total_cpu_cycles;
     system.press(.{ .down = 1 });
-    system.press(start);
-    system.hold(.{}, 1);
-    try system.expectLine(27, "Save of another game");
+    system.openSaves();
+
+    const screenshot = screenshotOf(save);
+    for ([_]struct { ?*const save_file.Screenshot, []const u8, []const u8 }{
+        .{ screenshot, "1/6", "Damaged save" },
+        .{ screenshot, "2/6", "Save of another game" },
+        .{ screenshot, "3/6", "Save of another version" },
+        .{ screenshotOf(usable), "4/6", browser_hints_in_game },
+        .{ null, "5/6", "Damaged save" },
+        .{ null, "6/6", "Cannot read file" },
+    }) |case| {
+        const picture, const position, const bottom_text = case;
+        if (picture != screenshotOf(usable)) for ([_]Controller.Status{ .{ .a = 1 }, start }) |buttons| {
+            system.press(buttons);
+            system.hold(.{}, 1);
+        };
+        try system.expectBrowser(picture, position, bottom_text);
+        system.press(.{ .down = 1 });
+    }
 
     try std.testing.expectEqual(cycles, system.main_loop.nes.total_cpu_cycles);
-    system.press(select_start);
+    for (0..2) |_| system.press(.{ .up = 1 });
+    system.press(.{ .a = 1 });
     try std.testing.expectEqual(.game, system.main_loop.screen);
-    try std.testing.expect(system.main_loop.nes.total_cpu_cycles > cycles);
+}
+
+test "Select+Start resumes the game from the save browser without loading, whichever button is pressed or released first" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    saveTimes(&system, 1);
+    const nes = &system.main_loop.nes;
+    for ([_]Controller.Status{ select, start }) |first| {
+        for ([_]Controller.Status{ select, start }) |last| {
+            system.openSaves();
+            const cycles = nes.total_cpu_cycles;
+            system.hold(first, 1);
+            try std.testing.expectEqual(cycles, nes.total_cpu_cycles);
+            for ([_]Controller.Status{ select_start, last, .{} }) |buttons| system.hold(buttons, 1);
+            try std.testing.expectEqual(.game, system.main_loop.screen);
+            try std.testing.expect(nes.total_cpu_cycles > cycles);
+            system.press(select_start);
+            try system.expectLine(0, "My games");
+        }
+    }
+    try system.expectWrittenFiles(&.{"games/.save/a/1.sav"});
+}
+
+test "without a running game, Select+Start and Select do nothing in the save browser" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    saveTimes(&system, 1);
+    system.restart();
+    system.openSaves();
+
+    for ([_]Controller.Status{ select_start, select }) |buttons| system.press(buttons);
+
+    const screenshot = screenshotOf(system.frontend.written_files.items[0].contents);
+    try system.expectBrowser(screenshot, "1/1", browser_hints);
+}
+
+test "a game or a folder of saves that cannot be read shows an error in the list" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{ .{ .name = "1.nes" }, .{ .name = "2.nes", .contents = null } } },
+        .{ .path = "games/.save/1", .files = null },
+        .{ .path = "games/.save/2", .files = &.{.{ .name = "1.sav" }} },
+    });
+    defer system.deinit();
+
+    for ([_][]const u8{ "1", "2" }, 2..) |name, line| {
+        system.openSaves();
+        try system.expectSelected(line, name);
+        try system.expectLine(27, "Cannot read file");
+        system.press(.{ .down = 1 });
+    }
+}
+
+test "a load that fails shows an error in the save browser, and a second attempt can succeed" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    saveTimes(&system, 1);
+    const save = system.frontend.written_files.items[0].contents;
+    system.openSaves();
+
+    system.starting_folder[0].files = &.{.{ .name = "a.nes", .contents = null }};
+    system.press(.{ .a = 1 });
+    try system.expectBrowser(screenshotOf(save), "1/1", "Cannot read file");
+
+    system.starting_folder[0].files = &.{.{ .name = "a.nes", .contents = &rom }};
+    system.press(.{ .a = 1 });
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+}
+
+test "losing the controller keeps the save browser open on the same save" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    saveTimes(&system, 2);
+    const screenshot = screenshotOf(system.frontend.written_files.items[0].contents);
+    system.openSaves();
+    system.press(.{ .down = 1 });
+
+    system.hold(start, 1);
+    system.hold(null, 2);
+    try system.expectBrowser(screenshot, "2/2", "No controller connected");
+    system.hold(.{}, 2);
+    try system.expectBrowser(screenshot, "2/2", browser_hints_in_game);
 }
 
 test "a save is numbered after the highest number, other files are ignored and a long name is cut off before the number" {
@@ -1317,8 +1540,6 @@ test "a save is numbered after the highest number, other files are ignored and a
 
     try system.expectWrittenFiles(&.{"games/.save/" ++ name ++ "/12.sav"});
     try system.expectLine(27, "Saved A name that is longe #12");
-    system.press(start);
-    try std.testing.expectEqual(.game, system.main_loop.screen);
 }
 
 test "a failure to list the saves does not write a save, which could replace one" {

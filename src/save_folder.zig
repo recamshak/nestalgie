@@ -24,7 +24,10 @@ pub fn deinit(self: SaveFolder) void {
 
 /// Writes a new save and returns its number.
 pub fn add(self: SaveFolder, frontend: anytype, save: []const u8) !u32 {
-    const number = try std.math.add(u32, try self.newestNumber(frontend) orelse 0, 1);
+    const numbers = try self.listNumbers(frontend);
+    defer self.allocator.free(numbers);
+    const newest = if (numbers.len > 0) numbers[0] else 0;
+    const number = try std.math.add(u32, newest, 1);
     const path = try self.filePath(number);
     defer self.allocator.free(path);
     try frontend.writeFile(path, save);
@@ -32,25 +35,28 @@ pub fn add(self: SaveFolder, frontend: anytype, save: []const u8) !u32 {
 }
 
 /// The caller frees the result with the allocator of `self`.
-pub fn readNewest(self: SaveFolder, frontend: anytype) ![]u8 {
-    const path = try self.filePath(try self.newestNumber(frontend) orelse return error.NoSaves);
+pub fn read(self: SaveFolder, frontend: anytype, number: u32) ![]u8 {
+    const path = try self.filePath(number);
     defer self.allocator.free(path);
     return frontend.readFile(path, self.allocator);
 }
 
-fn newestNumber(self: SaveFolder, frontend: anytype) !?u32 {
+/// Returns the numbers of the saves, newest first. The caller frees the result with the allocator of `self`.
+pub fn listNumbers(self: SaveFolder, frontend: anytype) ![]u32 {
     var listing: FolderListing = .init(self.allocator);
     defer listing.deinit();
     frontend.listFolder(self.path, &listing) catch |err| switch (err) {
-        error.FileNotFound => return null,
+        error.FileNotFound => {},
         else => return err,
     };
-    var newest: ?u32 = null;
+    var numbers: std.ArrayList(u32) = .empty;
+    defer numbers.deinit(self.allocator);
     for (listing.files.items) |file_name| {
-        const number = parseNumber(file_name) orelse continue;
-        newest = @max(newest orelse 0, number);
+        try numbers.append(self.allocator, parseNumber(file_name) orelse continue);
     }
-    return newest;
+    // The code of `std.mem.sort` takes about 13 KB of the internal RAM of the ESP32-S3.
+    std.sort.heap(u32, numbers.items, {}, std.sort.desc(u32));
+    return numbers.toOwnedSlice(self.allocator);
 }
 
 fn filePath(self: SaveFolder, number: u32) ![]u8 {

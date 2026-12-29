@@ -29,18 +29,23 @@ pub fn seal(bytes: *[len]u8, rom: []const u8, screenshot: *const Screenshot) voi
     bytes[0..identification.len].* = identification.*;
     writeU32(bytes, version_offset, format_version);
     @memcpy(bytes[screenshot_offset..][0..@sizeOf(Screenshot)], std.mem.asBytes(screenshot));
-    writeU32(bytes, rom_crc32_offset, std.hash.Crc32.hash(rom));
+    writeU32(bytes, rom_crc32_offset, romCrc32(rom));
     writeU32(bytes, checksum_offset, checksum(bytes));
 }
 
-/// Returns the state of an intact save of the game in `rom`. Its values can still be invalid.
-pub fn open(bytes: []const u8, rom: []const u8) LoadError!*const [state_len]u8 {
+/// Identifies the game of a save.
+pub fn romCrc32(rom: []const u8) u32 {
+    return std.hash.Crc32.hash(rom);
+}
+
+/// Returns the state of an intact save of the game whose ROM has the given `romCrc32`. Its values can still be invalid.
+pub fn open(bytes: []const u8, expected_rom_crc32: u32) LoadError!*const [state_len]u8 {
     if (!isIdentified(bytes)) return error.Damaged;
     if (readU32(bytes, version_offset) != format_version) return error.IncompatibleVersion;
     if (bytes.len != len) return error.Damaged;
     const save = bytes[0..len];
     if (readU32(save, checksum_offset) != checksum(save)) return error.Damaged;
-    if (readU32(save, rom_crc32_offset) != std.hash.Crc32.hash(rom)) return error.WrongGame;
+    if (readU32(save, rom_crc32_offset) != expected_rom_crc32) return error.WrongGame;
     return save[state_offset..];
 }
 

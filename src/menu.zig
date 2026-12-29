@@ -5,24 +5,18 @@ const Controller = @import("./controller.zig");
 const font = @import("./font.zig");
 const frontend_contract = @import("./frontend.zig");
 const FolderListing = frontend_contract.FolderListing;
+const text_grid = @import("./text_grid.zig");
+const line_length = text_grid.line_length;
 
 const Menu = @This();
 
-const screen_width = 256;
-const screen_height = 240;
-const margin = 8;
-const line_length = (screen_width - 2 * margin) / font.glyph_size;
-const line_count = (screen_height - 2 * margin) / font.glyph_size;
 const title_line = 0;
 const first_entry_line = 2;
-const bottom_line = line_count - 1;
+const bottom_line = text_grid.bottom_line;
 const save_hint_line = bottom_line - 1;
 const page_size = save_hint_line - first_entry_line;
 /// A UTF-8 character takes up to 4 bytes.
 const max_line_bytes = 4 * line_length;
-
-const black = 0x0F;
-const white = 0x30;
 
 const game_extension = ".nes";
 
@@ -127,7 +121,12 @@ pub fn showSaveError(self: *Menu, err: anyerror) void {
 
 /// Shows why a game or a save cannot be started.
 pub fn showStartError(self: *Menu, err: anyerror) void {
-    const text = switch (err) {
+    self.message = .{ .text = startErrorMessage(err) };
+}
+
+/// Fits in one line.
+pub fn startErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
         error.UnsupportedMapper => "Unsupported mapper",
         error.UnsupportedTrainer => "Unsupported trainer",
         error.MissingMagicNumber => "Not an iNES file",
@@ -140,17 +139,16 @@ pub fn showStartError(self: *Menu, err: anyerror) void {
         error.WrongGame => "Save of another game",
         else => "Cannot read file",
     };
-    self.message = .{ .text = text };
 }
 
 /// Runs once per frame. Select and Start are left to `MainLoop`, which also hides buttons held since the menu opened.
 pub fn update(self: *Menu, buttons: Controller.Status) Action {
-    const unused: Controller.Status = .{ .select = 1, .start = 1 };
-    const pressed_bits = @as(u8, @bitCast(buttons)) & ~@as(u8, @bitCast(self.previous_buttons)) & ~@as(u8, @bitCast(unused));
+    var pressed = buttons.pressedSince(self.previous_buttons);
+    pressed.select = 0;
+    pressed.start = 0;
     self.previous_buttons = buttons;
-    const pressed: Controller.Status = @bitCast(pressed_bits);
 
-    if (pressed_bits == 0) return .none;
+    if (pressed == Controller.Status{}) return .none;
     self.message = null;
     if (self.folder_failed and pressed.a == 1) return .reload;
     if (pressed.b == 1 and self.inSubfolder()) {
@@ -297,36 +295,29 @@ fn hints(self: *const Menu) []const u8 {
 /// Draws the visible scanlines of one frame through the scanline functions of `frontend`.
 pub fn draw(self: *const Menu, frontend: anytype, controller_connected: bool) void {
     const visible = frontend_contract.visibleScanlineRange(@TypeOf(frontend.*));
-    const background = frontend.palette[black];
-    for (0..margin) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
-    for (0..line_count) |index| {
+    const background = frontend.palette[text_grid.black];
+    for (0..text_grid.margin) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
+    for (0..text_grid.line_count) |index| {
         const content = self.line(index, controller_connected);
         const chars = printable(content.text, content.suffix);
         const colors = if (content.highlighted)
-            .{ frontend.palette[white], background }
+            .{ frontend.palette[text_grid.white], background }
         else
-            .{ background, frontend.palette[white] };
+            .{ background, frontend.palette[text_grid.white] };
         for (0..font.glyph_size) |glyph_row| {
-            const y: u8 = @intCast(margin + index * font.glyph_size + glyph_row);
+            const y: u8 = @intCast(text_grid.margin + index * font.glyph_size + glyph_row);
             if (!visible.contains(y)) continue;
             const pixels = frontend.beginScanline(y);
-            @memset(pixels[0..margin], background);
-            for (chars, 0..) |char, column| {
-                const bits = font.glyph(char)[glyph_row];
-                const cell = pixels[margin + column * font.glyph_size ..][0..font.glyph_size];
-                for (cell, 0..) |*pixel, x| {
-                    pixel.* = if (bits >> @intCast(x) & 1 == 1) colors[1] else colors[0];
-                }
-            }
-            @memset(pixels[screen_width - margin ..], background);
+            @memset(pixels, background);
+            text_grid.drawGlyphRow(pixels, &chars, glyph_row, colors[1], colors[0]);
             frontend.endScanline(y);
         }
     }
-    for (screen_height - margin..screen_height) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
+    for (text_grid.screen_height - text_grid.margin..text_grid.screen_height) |y| if (visible.contains(@intCast(y))) drawBlankScanline(frontend, @intCast(y));
 }
 
 fn drawBlankScanline(frontend: anytype, y: u8) void {
-    @memset(frontend.beginScanline(y), frontend.palette[black]);
+    @memset(frontend.beginScanline(y), frontend.palette[text_grid.black]);
     frontend.endScanline(y);
 }
 
