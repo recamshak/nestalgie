@@ -1,7 +1,7 @@
 //! XPT2046 resistive touch controller on the shared SPI bus.
 const std = @import("std");
 const idf = @import("idf.zig");
-const Swipe = @import("Swipe.zig");
+const Settings = @import("Settings.zig");
 const spi_bus = @import("spi_bus.zig");
 const c = idf.c;
 
@@ -61,7 +61,7 @@ const Sample = struct { pressure: i32, x: u16, y: u16 };
 
 device: c.spi_device_handle_t,
 /// Null while the screen is not touched.
-position: ?Swipe.Position = null,
+position: ?Settings.Position = null,
 
 /// Queues the first transfer. `spi_bus.init` must run first.
 pub fn init() idf.Error!Touch {
@@ -82,7 +82,7 @@ pub fn init() idf.Error!Touch {
 
 /// Returns the position measured by the transfer that the previous call queued, and queues the next transfer.
 /// Never waits for the bus. The position stays the same while the transfer is unfinished.
-pub fn poll(self: *Touch) idf.Error!?Swipe.Position {
+pub fn poll(self: *Touch) idf.Error!?Settings.Position {
     const no_wait = 0;
     var finished: [*c]c.spi_transaction_t = null;
     idf.check(c.spi_device_get_trans_result(self.device, &finished, no_wait)) catch |err| switch (err) {
@@ -134,7 +134,7 @@ fn conversionResult(command_index: usize) u16 {
     return std.mem.readInt(u16, rx_buffer[command_index * 2 + 1 ..][0..2], .big) >> 3 & std.math.maxInt(u12);
 }
 
-fn touchedPosition(sample: Sample) ?Swipe.Position {
+fn touchedPosition(sample: Sample) ?Settings.Position {
     if (sample.pressure <= pressure_threshold) return null;
     log.debug("pressure {d}, x {d}, y {d}", .{ sample.pressure, sample.x, sample.y });
     const swap_xy = @hasDecl(c, "CONFIG_NESTALGIE_TOUCH_SWAP_XY");
@@ -145,7 +145,7 @@ fn touchedPosition(sample: Sample) ?Swipe.Position {
     };
 }
 
-/// Mirroring negates the coordinate, because the origin of a `Swipe.Position` is arbitrary.
+/// Mirroring negates the coordinate, because the origin of a `Settings.Position` is arbitrary.
 fn screenCoordinate(raw: u16, mirror: bool) f32 {
     const coordinate = @as(f32, @floatFromInt(raw)) / raw_screen_span;
     return if (mirror) -coordinate else coordinate;

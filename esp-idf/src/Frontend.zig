@@ -10,11 +10,10 @@ const Lcd = @import("Lcd.zig");
 const Levels = @import("levels.zig").Levels;
 const Pad = @import("Pad.zig");
 const Profiler = @import("Profiler.zig");
-const SavePolicy = @import("SavePolicy.zig");
 const SdCard = @import("SdCard.zig");
+const Settings = @import("Settings.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
 const Touch = @import("Touch.zig");
-const TouchControls = @import("TouchControls.zig");
 const level_store = @import("level_store.zig");
 const rgb565 = @import("rgb565.zig");
 
@@ -23,15 +22,16 @@ const Self = @This();
 pub const visible_scanline_range = Lcd.visible_scanline_range;
 
 const fps_log_interval_us = std.time.us_per_s;
-const brightness_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_BRIGHTNESS_SENSITIVITY_PERCENT) / 100;
-const volume_sensitivity = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_VOLUME_SENSITIVITY_PERCENT) / 100;
+const sensitivities: Settings.Sensitivities = .{
+    .brightness = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_BRIGHTNESS_SENSITIVITY_PERCENT) / 100,
+    .volume = @as(f32, idf.c.CONFIG_NESTALGIE_TOUCH_VOLUME_SENSITIVITY_PERCENT) / 100,
+};
 
 palette: [64]u16 = rgb565.palette,
 lcd: Lcd,
 audio: Audio,
 touch: Touch,
-controls: TouchControls,
-save_policy: SavePolicy,
+settings: Settings,
 skip_policy: SkipPolicy = .{},
 /// Null while no pad is connected.
 controller1: ?nestalgie.Controller.Status = null,
@@ -46,13 +46,7 @@ pub fn init(levels: Levels) idf.Error!Self {
         .lcd = try .init(),
         .audio = try .init(.init(levels.volume_percent)),
         .touch = try .init(),
-        .controls = .{
-            .brightness = .init(levels.brightness_percent),
-            .volume = .init(levels.volume_percent),
-            .brightness_sensitivity = brightness_sensitivity,
-            .volume_sensitivity = volume_sensitivity,
-        },
-        .save_policy = .init(levels),
+        .settings = .init(levels, sensitivities),
     };
 }
 
@@ -97,33 +91,27 @@ pub fn pollInput(self: *Self) nestalgie.LoopControl {
     }
     self.frames_since_log += 1;
     if (Profiler.enabled) Profiler.printFullBatch();
-    self.applyTouch() catch |err| std.debug.panic("cannot apply the touch input: {t}", .{err});
-    self.saveSettledLevels(now_us);
+    self.updateSettings(now_us) catch |err| std.debug.panic("cannot apply the touch input: {t}", .{err});
     self.controller1 = Pad.poll();
     return .keep_running;
 }
 
 /// Runs between two frames, so the touch transfer follows the last LCD band on the bus.
-fn applyTouch(self: *Self) idf.Error!void {
-    const adjusted_setting = self.controls.update(try self.touch.poll()) orelse return;
-    switch (adjusted_setting) {
-        .brightness => try Backlight.setBrightness(self.controls.brightness.percent()),
-        .volume => self.audio.volume.set(self.controls.volume.percent()),
+fn updateSettings(self: *Self, now_us: i64) idf.Error!void {
+    const actions = self.settings.update(try self.touch.poll(), now_us);
+    if (actions.apply) |adjustment| switch (adjustment) {
+        .brightness_percent => |percent| try Backlight.setBrightness(percent),
+        .volume_percent => |percent| self.audio.volume.set(percent),
+    };
+    if (actions.save) |levels| {
+        // Stalls the emulator while the flash is written.
+        level_store.save(levels) catch |err| {
+            std.log.err("cannot save the brightness and the volume: {t}", .{err});
+            return;
+        };
+        self.settings.markSaved(levels);
+        std.log.info("saved brightness {d}% and volume {d}%", .{ levels.brightness_percent, levels.volume_percent });
     }
-}
-
-fn saveSettledLevels(self: *Self, now_us: i64) void {
-    const levels: Levels = .{
-        .brightness_percent = self.controls.brightness.percent(),
-        .volume_percent = self.controls.volume.percent(),
-    };
-    if (!self.save_policy.update(levels, now_us)) return;
-    level_store.save(levels) catch |err| {
-        std.log.err("cannot save the brightness and the volume: {t}", .{err});
-        return;
-    };
-    self.save_policy.stored = levels;
-    std.log.info("saved brightness {d}% and volume {d}%", .{ levels.brightness_percent, levels.volume_percent });
 }
 
 pub fn drawNextFrame(self: *Self) bool {
