@@ -136,7 +136,7 @@ pub fn MainLoop(comptime Frontend: type) type {
                 }
                 switch (self.screen) {
                     .menu => if (self.save_browser) |*browser|
-                        self.runSaveBrowserFrame(browser, buttons, released == .start)
+                        self.runSaveBrowserFrame(browser, buttons, released)
                     else if (released == .select and self.isGameLoaded())
                         self.runSaveFrame()
                     else
@@ -159,7 +159,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         }
 
         /// Acts on the release so that Select+Start does not trigger a shortcut, whichever button is pressed or released first.
-        fn releasedShortcutButton(self: *Self, buttons: Controller.Status) ?enum { select, start } {
+        fn releasedShortcutButton(self: *Self, buttons: Controller.Status) ?Controller.ShortcutButton {
             const pressed = self.pressed_shortcut_buttons;
             if (buttons.select == 1 or buttons.start == 1) {
                 self.pressed_shortcut_buttons = .{ .select = pressed.select | buttons.select, .start = pressed.start | buttons.start };
@@ -219,14 +219,15 @@ pub fn MainLoop(comptime Frontend: type) type {
             return std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
         }
 
-        fn runSaveBrowserFrame(self: *Self, browser: *SaveBrowser, buttons: Controller.Status, start_released: bool) void {
+        fn runSaveBrowserFrame(self: *Self, browser: *SaveBrowser, buttons: Controller.Status, released: ?Controller.ShortcutButton) void {
             if (self.frontend.drawNextFrame()) {
                 browser.draw(self.frontend, self.controller_connected, self.isGameLoaded());
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            switch (if (start_released) browser.loadAction() else browser.update(self.frontend, buttons)) {
+            switch (browser.update(self.frontend, buttons, released)) {
                 .none => {},
+                .wait_for_release => self.waitForRelease(),
                 .close => self.switchTo(.menu),
                 .load => self.replaceGame(browser.rom_path, browser.save) catch |err| {
                     std.log.warn("cannot load a save of '{s}': {t}", .{ browser.rom_path, err });
@@ -315,6 +316,7 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         /// Owned by `std.testing.allocator`.
         written_files: std.ArrayList(WrittenFile) = .empty,
         write_error: ?anyerror = null,
+        delete_error: ?anyerror = null,
         /// Null while no controller is connected.
         controller1: ?Controller.Status = .{},
         frames_left: usize = 0,
@@ -404,6 +406,19 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
             const contents_copy = try allocator.dupe(u8, contents);
             errdefer allocator.free(contents_copy);
             try self.written_files.append(allocator, .{ .path = path_copy, .contents = contents_copy });
+        }
+
+        /// Only finds written files.
+        pub fn deleteFile(self: *Self, path: []const u8) anyerror!void {
+            if (self.delete_error) |err| return err;
+            for (self.written_files.items, 0..) |file, index| {
+                if (!std.mem.eql(u8, file.path, path)) continue;
+                std.testing.allocator.free(file.path);
+                std.testing.allocator.free(file.contents);
+                _ = self.written_files.orderedRemove(index);
+                return;
+            }
+            return error.FileNotFound;
         }
 
         fn folderAt(self: *Self, path: []const u8) ?Folder {
@@ -511,10 +526,20 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
             try std.testing.expectEqualStrings(text, (try self.line(index)).text);
         }
 
-        /// Expects the whole picture to be `screenshot`, or black without one, with only these two texts over it.
         fn expectBrowser(self: *const Self, screenshot: ?*const save_file.Screenshot, position: []const u8, bottom_text: []const u8) !void {
+            var top_text_buffer: [30]u8 = undefined;
+            const top_text = try std.fmt.bufPrint(&top_text_buffer, "{s}  Sel:delete", .{position});
+            try self.expectOverlaidScreenshot(screenshot, top_text, bottom_text);
+        }
+
+        fn expectDeleteConfirmation(self: *const Self, screenshot: ?*const save_file.Screenshot, position: []const u8) !void {
+            try self.expectOverlaidScreenshot(screenshot, position, "Delete this save?  A:yes B:no");
+        }
+
+        /// Expects the whole picture to be `screenshot`, or black without one, with only these two texts over it.
+        fn expectOverlaidScreenshot(self: *const Self, screenshot: ?*const save_file.Screenshot, top_text: []const u8, bottom_text: []const u8) !void {
             var expected: save_file.Screenshot = if (screenshot) |pixels| pixels.* else @splat(@splat(SystemFrontend.black));
-            for ([_]struct { usize, []const u8 }{ .{ 8, position }, .{ 224, bottom_text } }) |placed| {
+            for ([_]struct { usize, []const u8 }{ .{ 8, top_text }, .{ 224, bottom_text } }) |placed| {
                 const top, const text = placed;
                 for (text, 0..) |char, column| for (font.glyph(char), 0..) |bits, y| for (0..8) |x| {
                     const is_ink = bits >> @intCast(x) & 1 == 1;
@@ -528,6 +553,18 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
         fn openSaves(self: *Self) void {
             self.press(start);
             self.hold(.{}, 1);
+        }
+
+        /// The last frame draws the confirmation, which opens when Select is released.
+        fn askForDeletion(self: *Self) void {
+            self.press(select);
+            self.hold(.{}, 1);
+        }
+
+        /// The last frame draws the next save, or the list after the last save.
+        fn deleteDisplayedSave(self: *Self) void {
+            self.askForDeletion();
+            self.press(.{ .a = 1 });
         }
 
         fn expectSelected(self: *Self, index: usize, text: []const u8) !void {
@@ -1431,7 +1468,7 @@ test "each kind of unusable save shows its error and cannot be loaded, and the o
     try std.testing.expectEqual(.game, system.main_loop.screen);
 }
 
-test "Select+Start resumes the game from the save browser without loading, whichever button is pressed or released first" {
+test "Select+Start resumes the game from the save browser and its confirmation without loading or deleting, whichever button is pressed or released first" {
     const rom = buildRom(0, 1, &tone_and_colors);
     var system: TestSystem = undefined;
     system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
@@ -1440,21 +1477,24 @@ test "Select+Start resumes the game from the save browser without loading, which
     const nes = &system.main_loop.nes;
     for ([_]Controller.Status{ select, start }) |first| {
         for ([_]Controller.Status{ select, start }) |last| {
-            system.openSaves();
-            const cycles = nes.total_cpu_cycles;
-            system.hold(first, 1);
-            try std.testing.expectEqual(cycles, nes.total_cpu_cycles);
-            for ([_]Controller.Status{ select_start, last, .{} }) |buttons| system.hold(buttons, 1);
-            try std.testing.expectEqual(.game, system.main_loop.screen);
-            try std.testing.expect(nes.total_cpu_cycles > cycles);
-            system.press(select_start);
-            try system.expectLine(0, "My games");
+            for ([_]bool{ false, true }) |is_confirming| {
+                system.openSaves();
+                if (is_confirming) system.askForDeletion();
+                const cycles = nes.total_cpu_cycles;
+                system.hold(first, 1);
+                try std.testing.expectEqual(cycles, nes.total_cpu_cycles);
+                for ([_]Controller.Status{ select_start, last, .{} }) |buttons| system.hold(buttons, 1);
+                try std.testing.expectEqual(.game, system.main_loop.screen);
+                try std.testing.expect(nes.total_cpu_cycles > cycles);
+                system.press(select_start);
+                try system.expectLine(0, "My games");
+            }
         }
     }
     try system.expectWrittenFiles(&.{"games/.save/a/1.sav"});
 }
 
-test "without a running game, Select+Start and Select do nothing in the save browser" {
+test "without a running game, Select+Start does nothing in the save browser, even if Select is released last" {
     const rom = buildRom(0, 1, &tone_and_colors);
     var system: TestSystem = undefined;
     system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
@@ -1463,10 +1503,92 @@ test "without a running game, Select+Start and Select do nothing in the save bro
     system.restart();
     system.openSaves();
 
-    for ([_]Controller.Status{ select_start, select }) |buttons| system.press(buttons);
+    for ([_]Controller.Status{ select, select_start, select, .{}, .{} }) |buttons| system.hold(buttons, 1);
 
     const screenshot = screenshotOf(system.frontend.written_files.items[0].contents);
     try system.expectBrowser(screenshot, "1/1", browser_hints);
+}
+
+test "after a deletion, the browser shows the next older save, then the next newer one, then the list" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "a.nes", .contents = &rom }, .{ .name = "b.nes", .contents = &rom } });
+    defer system.deinit();
+    system.press(.{ .down = 1 });
+    saveTimes(&system, 5);
+    system.press(.{ .down = 1 });
+    system.openSaves();
+    const files = &system.frontend.written_files;
+
+    system.deleteDisplayedSave();
+    try system.expectWrittenFiles(&.{ "games/.save/b/1.sav", "games/.save/b/2.sav", "games/.save/b/3.sav", "games/.save/b/4.sav" });
+    try system.expectBrowser(screenshotOf(files.items[3].contents), "1/4", browser_hints_in_game);
+
+    system.press(.{ .down = 1 });
+    system.deleteDisplayedSave();
+    try system.expectWrittenFiles(&.{ "games/.save/b/1.sav", "games/.save/b/2.sav", "games/.save/b/4.sav" });
+    try system.expectBrowser(screenshotOf(files.items[1].contents), "2/3", browser_hints_in_game);
+
+    system.press(.{ .down = 1 });
+    system.deleteDisplayedSave();
+    try system.expectWrittenFiles(&.{ "games/.save/b/2.sav", "games/.save/b/4.sav" });
+    try system.expectBrowser(screenshotOf(files.items[0].contents), "2/2", browser_hints_in_game);
+
+    system.deleteDisplayedSave();
+    system.deleteDisplayedSave();
+    try system.expectWrittenFiles(&.{});
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    try system.expectLine(0, "My games");
+    try system.expectSelected(3, "b");
+}
+
+test "the confirmation of a deletion ignores every button except A and B, and B keeps the save" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    saveTimes(&system, 3);
+    const screenshot = screenshotOf(system.frontend.written_files.items[1].contents);
+    system.openSaves();
+    system.press(.{ .down = 1 });
+
+    system.hold(select, 2);
+    try system.expectBrowser(screenshot, "2/3", browser_hints_in_game);
+    system.hold(.{}, 2);
+    try system.expectDeleteConfirmation(screenshot, "2/3");
+    for ([_]Controller.Status{ .{ .up = 1 }, .{ .down = 1 }, .{ .left = 1 }, .{ .right = 1 }, select, start }) |buttons| {
+        system.press(buttons);
+        system.hold(.{}, 1);
+        try system.expectDeleteConfirmation(screenshot, "2/3");
+    }
+
+    system.press(.{ .b = 1 });
+    try system.expectBrowser(screenshot, "2/3", browser_hints_in_game);
+    for ([_]Controller.Status{ select, start }) |held| {
+        system.askForDeletion();
+        for ([_]Controller.Status{ held, .{ .b = 1, .select = held.select, .start = held.start }, held }) |buttons| system.hold(buttons, 1);
+        system.hold(.{}, 2);
+        try system.expectBrowser(screenshot, "2/3", browser_hints_in_game);
+    }
+    try std.testing.expectEqual(3, system.frontend.written_files.items.len);
+}
+
+test "a failed deletion shows an error and keeps the save, and an unusable save can be deleted" {
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes" }});
+    defer system.deinit();
+    for ([_][]const u8{ "games/.save/a/1.sav", "games/.save/a/2.sav" }) |path| try system.frontend.writeFile(path, "damaged");
+    system.openSaves();
+    try system.expectBrowser(null, "1/2", "Damaged save");
+
+    system.frontend.delete_error = error.AccessDenied;
+    system.deleteDisplayedSave();
+    try system.expectBrowser(null, "1/2", "Cannot delete");
+
+    system.frontend.delete_error = null;
+    system.deleteDisplayedSave();
+    try system.expectBrowser(null, "1/1", "Damaged save");
+    try system.expectWrittenFiles(&.{"games/.save/a/1.sav"});
 }
 
 test "a game or a folder of saves that cannot be read shows an error in the list" {

@@ -41,6 +41,16 @@ pub fn read(self: SaveFolder, frontend: anytype, number: u32) ![]u8 {
     return frontend.readFile(path, self.allocator);
 }
 
+pub fn delete(self: SaveFolder, frontend: anytype, number: u32) !void {
+    const path = try self.filePath(number);
+    defer self.allocator.free(path);
+    frontend.deleteFile(path) catch |err| switch (err) {
+        // A deletion that failed on a write error can still have removed the file.
+        error.FileNotFound => {},
+        else => return err,
+    };
+}
+
 /// Returns the numbers of the saves, newest first. The caller frees the result with the allocator of `self`.
 pub fn listNumbers(self: SaveFolder, frontend: anytype) ![]u32 {
     var listing: FolderListing = .init(self.allocator);

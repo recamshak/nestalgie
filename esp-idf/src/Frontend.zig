@@ -140,6 +140,12 @@ pub fn writeFile(_: *Self, path: []const u8, contents: []const u8) anyerror!void
     return SdCard.writeFile(path, contents, psram.allocator);
 }
 
+pub fn deleteFile(_: *Self, path: []const u8) anyerror!void {
+    const start_us = idf.c.esp_timer_get_time();
+    defer logFileOperation("deleting", path, start_us);
+    return SdCard.deleteFile(path, psram.allocator);
+}
+
 /// The memory values are the lowest since boot. The path comes last because `idf.log` cuts off long messages.
 fn logFileOperation(operation: []const u8, path: []const u8, start_us: i64) void {
     std.log.info("{d} ms, at least {d} bytes of internal heap and {d} bytes of stack free, {s} {s}", .{

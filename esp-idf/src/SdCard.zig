@@ -93,7 +93,7 @@ pub fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]u8 {
 pub fn writeFile(path: []const u8, contents: []const u8, allocator: std.mem.Allocator) !void {
     const path_z = try allocator.dupeSentinel(u8, path, 0);
     defer allocator.free(path_z);
-    const temporary_path = try std.mem.concatWithSentinel(allocator, u8, &.{ path, temporary_file_suffix }, 0);
+    const temporary_path = try temporaryPath(path, allocator);
     defer allocator.free(temporary_path);
     const sd_card: SdCard = try .mount(.read_write);
     defer sd_card.unmount();
@@ -108,6 +108,61 @@ pub fn writeFile(path: []const u8, contents: []const u8, allocator: std.mem.Allo
         if (err != error.FatFsFailure) _ = c.f_unlink(temporary_path);
         return err;
     };
+}
+
+/// Implements `deleteFile` of the frontend contract. `allocator` holds the paths passed to FatFs.
+pub fn deleteFile(path: []const u8, allocator: std.mem.Allocator) !void {
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(path_z);
+    const temporary_path = try temporaryPath(path, allocator);
+    defer allocator.free(temporary_path);
+    const sd_card: SdCard = try .mount(.read_write);
+    defer sd_card.unmount();
+
+    try deleteLeftoverOfRename(temporary_path, try firstCluster(path_z));
+    const result = c.f_unlink(path_z);
+    // `checkFat` maps `FR_DENIED` to a full card.
+    if (result == c.FR_DENIED) return error.ReadOnlyFile;
+    try checkFat(result);
+}
+
+/// An interrupted `f_rename` leaves the temporary file on the clusters of the renamed file. `f_unlink` of either one frees them,
+/// and the next `writeFile` would free them again through the other one, after another file could have received them.
+fn deleteLeftoverOfRename(temporary_path: [*:0]const u8, renamed_file_cluster: u32) FatError!void {
+    const temporary_file_cluster = firstCluster(temporary_path) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    if (temporary_file_cluster != renamed_file_cluster) return;
+    try detachClusters(temporary_path);
+    try checkFat(c.f_unlink(temporary_path));
+}
+
+/// Leaves an empty file at `path` without freeing its clusters.
+fn detachClusters(path: [*:0]const u8) FatError!void {
+    var file: c.FIL = .{};
+    try checkFat(c.f_open(&file, path, c.FA_WRITE));
+    file.obj.sclust = 0;
+    file.obj.objsize = 0;
+    // `f_close` only updates the directory entry of a file that was written to, even if the write is empty.
+    var bytes_written: c.UINT = 0;
+    const write_result = c.f_write(&file, "", 0, &bytes_written);
+    const close_result = c.f_close(&file);
+    try checkFat(write_result);
+    try checkFat(close_result);
+}
+
+/// Returns 0 for a file without clusters.
+fn firstCluster(path: [*:0]const u8) FatError!u32 {
+    var file: c.FIL = .{};
+    try checkFat(c.f_open(&file, path, c.FA_READ));
+    defer _ = c.f_close(&file);
+    return file.obj.sclust;
+}
+
+/// The caller frees the result.
+fn temporaryPath(path: []const u8, allocator: std.mem.Allocator) ![:0]u8 {
+    return std.mem.concatWithSentinel(allocator, u8, &.{ path, temporary_file_suffix }, 0);
 }
 
 /// `path` is unchanged on return.

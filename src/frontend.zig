@@ -21,7 +21,7 @@
 //! A frontend can declare `pub const visible_scanline_range: ScanlineRange` to hide the scanlines outside it. They cost
 //! as little as those of a skipped frame. All scanlines are visible by default.
 //!
-//! A frontend passed to `MainLoop` also provides three file operations:
+//! A frontend passed to `MainLoop` also provides four file operations:
 //!
 //! - `listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void` calls `listing.addFile` for
 //!   every file of a folder and `listing.addFolder` for every subfolder except `.` and `..`, in any order and
@@ -32,6 +32,8 @@
 //!   folders. It writes a temporary file and renames it to `path` once complete, so that an interrupted or failed write
 //!   leaves nothing at `path`. It fails if `path` already exists. The name of the temporary file does not end in `.sav`.
 //!   It returns `error.SdCardFull` if an SD card has no space left, which the menu reports in its own message.
+//! - `deleteFile(*Frontend, path: []const u8) anyerror!void` deletes a file. It keeps every other complete file intact and
+//!   returns `error.FileNotFound` if the file does not exist.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");
@@ -163,6 +165,7 @@ pub fn assertAccessesFiles(comptime Frontend: type) void {
     expectFn(Frontend, "listFolder", fn (*Frontend, []const u8, *FolderListing) anyerror!void, "fn listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void");
     expectFn(Frontend, "readFile", fn (*Frontend, []const u8, Allocator) anyerror![]u8, "fn readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8");
     expectFn(Frontend, "writeFile", fn (*Frontend, []const u8, []const u8) anyerror!void, "fn writeFile(*Frontend, path: []const u8, contents: []const u8) anyerror!void");
+    expectFn(Frontend, "deleteFile", fn (*Frontend, []const u8) anyerror!void, "fn deleteFile(*Frontend, path: []const u8) anyerror!void");
 }
 
 fn expectFn(comptime Frontend: type, comptime name: []const u8, comptime Expected: type, comptime signature: []const u8) void {

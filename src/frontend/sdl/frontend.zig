@@ -81,6 +81,11 @@ pub fn writeFile(self: *Self, path: []const u8, contents: []const u8) anyerror!v
     try file.link(self.io);
 }
 
+/// Paths are relative to the working directory.
+pub fn deleteFile(self: *Self, path: []const u8) anyerror!void {
+    try std.Io.Dir.cwd().deleteFile(self.io, path);
+}
+
 pub fn fetchController1(self: *Self) ?nestalgie.Controller.Status {
     const keys = self.keyboard_state;
     return .{

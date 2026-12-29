@@ -24,8 +24,11 @@ extern fn nestalgie_platform_file_size(path: [*]const u8, path_len: usize) i32;
 extern fn nestalgie_platform_read_file(path: [*]const u8, path_len: usize, contents: [*]u8, contents_len: usize) bool;
 /// Follows `writeFile` of the frontend contract. Returns false on failure.
 extern fn nestalgie_platform_write_file(path: [*]const u8, path_len: usize, contents: [*]const u8, contents_len: usize) bool;
+/// Follows `deleteFile` of the frontend contract.
+extern fn nestalgie_platform_delete_file(path: [*]const u8, path_len: usize) DeleteResult;
 
 const ListResult = enum(c_int) { listed, not_found, failed, _ };
+const DeleteResult = enum(c_int) { deleted, not_found, failed, _ };
 
 const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
@@ -77,6 +80,14 @@ const Frontend = struct {
 
     pub fn writeFile(_: *Frontend, path: []const u8, contents: []const u8) anyerror!void {
         if (!nestalgie_platform_write_file(path.ptr, path.len, contents.ptr, contents.len)) return error.UnwritableFile;
+    }
+
+    pub fn deleteFile(_: *Frontend, path: []const u8) anyerror!void {
+        return switch (nestalgie_platform_delete_file(path.ptr, path.len)) {
+            .deleted => {},
+            .not_found => error.FileNotFound,
+            .failed, _ => error.UndeletableFile,
+        };
     }
 };
 
