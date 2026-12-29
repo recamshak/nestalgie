@@ -87,6 +87,7 @@ const VRAMADDR = packed struct(u16) {
 
 pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
+const first_vblank_scanline = 241;
 /// Dot of a visible scanline by which `v` has moved to the next scanline.
 const scroll_update_dot = 257;
 /// Dot at which the sprite pattern fetches clock the scanline counter of MMC3. This holds when the background uses the
@@ -568,17 +569,13 @@ pub fn PPU(
                     }
                     return self.stepToScrollUpdate();
                 },
-                // vblank
-                240 => {
-                    // this should happen on scanline 241, but it's probably fine here
-                    self.status.vblank = 1;
-                    self.updateNmiLine();
-
-                    self.scanline += 1;
-                    self.odd_frame = !self.odd_frame;
-                    return .{ .end_dot = dots_per_scanline, .completes = .scanline };
-                },
-                241...260 => {
+                // post-render and vblank
+                240...260 => {
+                    if (self.scanline == first_vblank_scanline) {
+                        self.status.vblank = 1;
+                        self.updateNmiLine();
+                        self.odd_frame = !self.odd_frame;
+                    }
                     self.scanline += 1;
                     return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == 261) .frame else .scanline };
                 },
@@ -841,12 +838,30 @@ test "OAM DMA starts at the OAM address, wraps at the end of OAM and keeps the a
 test "enabling NMI through $2000 during VBlank raises the NMI line" {
     var system: FramebufferSystem = undefined;
     system.init();
-    _ = system.startScanline(240);
+    _ = system.startScanline(241);
     try std.testing.expectEqual(0, system.cpu.nmi);
 
     system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
 
     try std.testing.expectEqual(1, system.cpu.nmi);
+}
+
+test "VBlank starts on scanline 241 and lasts 20 scanlines" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
+
+    _ = system.startScanline(240);
+    try std.testing.expectEqual(0, system.ppu.status.vblank);
+    try std.testing.expectEqual(0, system.cpu.nmi);
+
+    var vblank_scanlines: usize = 0;
+    _ = system.ppu.progress(.draw);
+    while (system.ppu.status.vblank == 1) : (vblank_scanlines += 1) {
+        try std.testing.expectEqual(1, system.cpu.nmi);
+        _ = system.ppu.progress(.draw);
+    }
+    try std.testing.expectEqual(20, vblank_scanlines);
 }
 
 test "reading $2002, disabling NMI and reaching the pre-render scanline each lower the NMI line" {
@@ -855,7 +870,7 @@ test "reading $2002, disabling NMI and reaching the pre-render scanline each low
         var system: FramebufferSystem = undefined;
         system.init();
         system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
-        _ = system.startScanline(240);
+        _ = system.startScanline(241);
         try std.testing.expectEqual(1, system.cpu.nmi);
 
         switch (cause) {
