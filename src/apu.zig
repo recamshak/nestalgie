@@ -151,7 +151,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         /// CPU cycle of the next sample or frame sequencer step.
         next_event_cycle: u64 = 0,
 
-        /// `audio.sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
+        /// Copy of `audio.sample_rate`, which saves a load through the pointer for every sample.
+        sample_rate: u32,
+        /// `sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
         sample_phase: u32 = 0,
         sample_window_cycles: u32,
         /// CPU cycle at which the current sample window ends and its sample is emitted.
@@ -169,6 +171,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 .cpu = cpu,
                 .bus = bus,
                 .audio = audio,
+                .sample_rate = audio.sample_rate,
                 .sample_window_cycles = first_window_cycles,
                 .sample_window_end = first_window_cycles,
             };
@@ -308,10 +311,9 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             self.tnd_index_sum = 0;
             self.audio.write(self.dc_blocker.filter(sample));
 
-            const sample_rate = self.audio.sample_rate;
             // A sample is due at the first cycle where `sample_rate × cycles` reaches `cpu_clock_hz × samples`.
-            self.sample_phase = self.sample_phase + self.sample_window_cycles * sample_rate - cpu_clock_hz;
-            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, sample_rate) catch unreachable;
+            self.sample_phase = self.sample_phase + self.sample_window_cycles * self.sample_rate - cpu_clock_hz;
+            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, self.sample_rate) catch unreachable;
             self.sample_window_end += self.sample_window_cycles;
         }
 

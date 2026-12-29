@@ -21,13 +21,17 @@ pub fn AudioOutput(comptime Frontend: type) type {
 
         /// Hands the buffer over to the frontend as soon as `sample` fills it.
         pub inline fn write(self: *Self, sample: i16) void {
-            self.buffer[self.fill] = sample;
-            self.fill += 1;
-            if (self.fill == self.buffer.len) {
-                self.buffer = self.frontend.swapAudioBuffer(self.buffer);
-                self.fill = 0;
-                std.debug.assert(self.buffer.len > 0);
+            // `sample` could alias the fields, so locals save reading them again after storing it.
+            const buffer = self.buffer;
+            const fill = self.fill + 1;
+            buffer[fill - 1] = sample;
+            if (fill < buffer.len) {
+                self.fill = fill;
+                return;
             }
+            self.buffer = self.frontend.swapAudioBuffer(buffer);
+            self.fill = 0;
+            std.debug.assert(self.buffer.len > 0);
         }
 
         /// The samples written since the last buffer was handed over.
