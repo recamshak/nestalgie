@@ -3,6 +3,7 @@ const frontend_contract = @import("./frontend.zig");
 const FrameVideo = frontend_contract.FrameVideo;
 const ppu_memory = @import("./mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
+const Screenshot = @import("./save_file.zig").Screenshot;
 
 const SpriteSize = enum(u1) {
     _8x8 = 0,
@@ -120,15 +121,22 @@ pub fn PPU(
         const Color: type = frontend_contract.Color(Frontend);
         const visible_scanline_range = frontend_contract.visibleScanlineRange(Frontend);
 
-        /// Scanline memory on a drawn scanline. A skipped one has none.
-        fn Pixels(comptime video: FrameVideo) type {
+        fn Pixel(comptime video: FrameVideo) type {
             return switch (video) {
-                .draw => *[256]Color,
+                .draw => Color,
+                .capture => u8,
                 .skip => void,
             };
         }
 
+        /// Memory of a drawn or captured scanline. A skipped one has none.
+        fn Pixels(comptime video: FrameVideo) type {
+            return if (video == .skip) void else *[256]Pixel(video);
+        }
+
         frontend: *Frontend,
+        /// Receives the scanlines of a captured frame.
+        screenshot: ?*Screenshot = null,
 
         v: VRAMADDR = .{},
         t: VRAMADDR = .{},
@@ -230,12 +238,13 @@ pub fn PPU(
             }
         }
 
-        fn backdropColor(self: *const Self) Color {
-            return self.frontend.palette[self.palette[0]];
+        inline fn pixel(self: *const Self, comptime video: FrameVideo, palette_index: usize) Pixel(video) {
+            const color_index = self.palette[palette_index];
+            return if (video == .capture) color_index else self.frontend.palette[color_index];
         }
 
         fn clearBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
-            if (video == .draw) @memset(pixels, self.backdropColor());
+            if (video != .skip) @memset(pixels, self.pixel(video, 0));
             self.background_opacity = @splat(0);
         }
 
@@ -245,10 +254,10 @@ pub fn PPU(
         noinline fn drawBackground(self: *Self, comptime video: FrameVideo, pixels: Pixels(video)) void {
             const memory = self.bus.ppuMemory();
             const row = self.v;
-            const palettes = if (video == .draw) self.backgroundPalettes() else {};
+            const palettes = if (video != .skip) self.backgroundPalettes(video) else {};
             const fine_x: usize = self.x;
             // The first and last tiles can overhang the scanline.
-            var edge_tiles: [2][8]Color = undefined;
+            var edge_tiles: [2][8]Pixel(video) = undefined;
 
             const pattern_windows = memory.patternTableWindows(self.ctrl.background_pattern_table_address);
             const tile_row_offset = @as(u10, row.coarse_y_scroll) << 5;
@@ -264,7 +273,7 @@ pub fn PPU(
                 const pattern_msb = pattern_window[window_offset | 8];
                 opacity.* = pattern_lsb | pattern_msb;
 
-                if (video == .draw) {
+                if (video != .skip) {
                     const tile_pixels = switch (column) {
                         0 => &edge_tiles[0],
                         tiles_per_scanline - 1 => &edge_tiles[1],
@@ -273,39 +282,39 @@ pub fn PPU(
                     const attribute = nametable[attribute_row_offset | coarse_x >> 2];
                     const attribute_shift: u3 = @intCast((row.coarse_y_scroll & 2) << 1 | (coarse_x & 2));
                     const palette_index: u2 = @truncate(attribute >> attribute_shift);
-                    drawTile(tile_pixels, &palettes[palette_index], pattern_lsb, pattern_msb);
+                    drawTile(Pixel(video), tile_pixels, &palettes[palette_index], pattern_lsb, pattern_msb);
                 }
 
                 coarse_x +%= 1;
                 if (coarse_x == 0) nametable = memory.nametable(row.nametable ^ 1);
             }
 
-            if (video == .draw) {
+            if (video != .skip) {
                 @memcpy(pixels[0 .. 8 - fine_x], edge_tiles[0][fine_x..]);
                 @memcpy(pixels[256 - fine_x ..], edge_tiles[1][0..fine_x]);
             }
             if (!self.mask.show_background_in_leftmost_8_pixels) {
-                if (video == .draw) @memset(pixels[0..8], palettes[0][0]);
+                if (video != .skip) @memset(pixels[0..8], palettes[0][0]);
                 self.background_opacity[0] = 0;
                 self.background_opacity[1] &= @as(u8, 0xFF) >> self.x;
             }
         }
 
-        fn backgroundPalettes(self: *Self) [4][4]Color {
-            var palettes: [4][4]Color = undefined;
+        fn backgroundPalettes(self: *Self, comptime video: FrameVideo) [4][4]Pixel(video) {
+            var palettes: [4][4]Pixel(video) = undefined;
             for (&palettes, 0..) |*colors, palette_index| {
-                colors[0] = self.backdropColor();
+                colors[0] = self.pixel(video, 0);
                 for (colors[1..], 1..) |*color, color_index| {
-                    color.* = self.frontend.palette[self.palette[palette_index * 4 + color_index]];
+                    color.* = self.pixel(video, palette_index * 4 + color_index);
                 }
             }
             return palettes;
         }
 
-        inline fn drawTile(pixels: *[8]Color, palette: *const [4]Color, pattern_lsb: u8, pattern_msb: u8) void {
+        inline fn drawTile(comptime Value: type, pixels: *[8]Value, palette: *const [4]Value, pattern_lsb: u8, pattern_msb: u8) void {
             // Blank tiles are common enough for a separate path to save time.
             if (pattern_lsb | pattern_msb == 0) {
-                inline for (pixels) |*pixel| pixel.* = palette[0];
+                inline for (pixels) |*value| value.* = palette[0];
                 return;
             }
             // Color indices of the even and odd pixels, packed with 2 bits per pixel.
@@ -382,7 +391,7 @@ pub fn PPU(
 
             // Sprite 0 has the lowest OAM index, so it is either first or absent.
             const checked_sprites = switch (video) {
-                .draw => self.sprites[0..self.sprites_count],
+                .draw, .capture => self.sprites[0..self.sprites_count],
                 .skip => self.sprites[0..@intFromBool(self.hasSprite0())],
             };
             for (checked_sprites) |sprite| {
@@ -400,9 +409,9 @@ pub fn PPU(
                     if (sprite.is_sprite_0 and is_background_opaque and x != 255 and sprite_0_hit_x == null) {
                         sprite_0_hit_x = @intCast(x);
                     }
-                    if (video == .draw and (sprite.priority == 0 or !is_background_opaque)) {
+                    if (video != .skip and (sprite.priority == 0 or !is_background_opaque)) {
                         const palette_index = 0x10 | @as(u5, sprite.palette) << 2 | color_index;
-                        pixels[x] = self.frontend.palette[self.palette[palette_index]];
+                        pixels[x] = self.pixel(video, palette_index);
                     }
                 }
             }
@@ -413,23 +422,27 @@ pub fn PPU(
             return self.sprites_count > 0 and self.sprites[0].is_sprite_0;
         }
 
-        /// Draws scanline `y`, or on a skipped scanline computes only what the CPU can observe.
+        /// Draws or captures scanline `y`, or on a skipped scanline computes only what the CPU can observe.
         /// Returns the X position of the first sprite 0 hit.
         fn renderScanline(self: *Self, comptime video: FrameVideo, y: u8) ?u8 {
             var sprite_0_hit_x: ?u8 = null;
-            const pixels: Pixels(video) = if (video == .draw) self.frontend.beginScanline(y) else {};
+            const pixels: Pixels(video) = switch (video) {
+                .draw => self.frontend.beginScanline(y),
+                .capture => &self.screenshot.?[y],
+                .skip => {},
+            };
             if (self.renderingEnabled()) {
                 self.evaluateSprites();
                 // On a skipped scanline only sprite 0 hit needs the background, so one without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
                 // mapper does not watch the fetched addresses, unlike MMC2.
                 // MMC3 watches them, but the `scanline_counter` event stands in for that.
-                const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
+                const needs_background = video != .skip or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {
                     if (self.mask.enable_backgroud_rendering) self.drawBackground(video, pixels) else self.clearBackground(video, pixels);
                 }
                 if (self.mask.enable_sprite_rendering) sprite_0_hit_x = self.drawSprites(video, pixels);
-            } else if (video == .draw) {
+            } else if (video != .skip) {
                 self.clearBackground(video, pixels);
             }
             if (video == .draw) self.frontend.endScanline(y);
@@ -538,8 +551,8 @@ pub fn PPU(
         }
 
         /// Applies the next PPU event and returns the step up to the one after it.
-        /// With `video == .skip`, or outside `visible_scanline_range`, scanlines write no pixels and request no scanline memory,
-        /// but every CPU-visible effect (status flags, NMI, scroll registers) is the same.
+        /// With `video == .skip`, or outside `visible_scanline_range` with `video == .draw`, scanlines write no pixels and
+        /// request no scanline memory, but every CPU-visible effect (status flags, NMI, scroll registers) is the same.
         pub fn progress(self: *Self, video: FrameVideo) Step {
             switch (self.next_event) {
                 .scanline_start => return self.startScanline(video),
@@ -597,8 +610,10 @@ pub fn PPU(
                 // visible scanlines
                 0...239 => {
                     const y: u8 = @intCast(self.scanline);
-                    const scanline_video: FrameVideo = if (visible_scanline_range.contains(y)) video else .skip;
+                    const scanline_video: FrameVideo = if (video == .capture or visible_scanline_range.contains(y)) video else .skip;
                     const sprite_0_hit_x = switch (scanline_video) {
+                        // Out of line because captures are rare and this function is on the hot path of every frame.
+                        .capture => @call(.never_inline, renderScanline, .{ self, .capture, y }),
                         inline else => |v| self.renderScanline(v, y),
                     };
                     if (self.status.sprite_0_hit == 0) {
@@ -1149,6 +1164,11 @@ test "the masked left 8 pixels show the backdrop and are transparent to sprites"
 }
 
 fn renderBusyScene(system: anytype) void {
+    prepareBusyScene(system);
+    _ = system.renderFrame();
+}
+
+fn prepareBusyScene(system: anytype) void {
     system.init();
     system.ppu.write_u8(0x2001, @bitCast(PPUMASK{
         .show_sprite_in_leftmost_8_pixels = true,
@@ -1164,7 +1184,6 @@ fn renderBusyScene(system: anytype) void {
     system.setSprite(0, 0, 20, .{});
     system.setSprite(1, 40, 85, .{ .priority = 1, .palette = 1 });
     system.setSprite(2, 250, 230, .{ .flip_horizontally = true });
-    _ = system.renderFrame();
 }
 
 test "a frontend lending 8-line bands receives the same frame as one with a full framebuffer" {
@@ -1244,6 +1263,19 @@ test "hidden scanlines are not drawn and the visible ones keep their position" {
     const first = CroppedFrontend.visible_scanline_range.first;
     const end = CroppedFrontend.visible_scanline_range.last + 1;
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(full.frontend.frame[first..end]), std.mem.sliceAsBytes(cropped.frontend.frame[first..end]));
+}
+
+test "a capture holds the color indices of all scanlines and requests no scanline memory" {
+    var drawn: FramebufferSystem = undefined;
+    renderBusyScene(&drawn);
+    var captured: TestSystem(NoScanlineFrontend) = undefined;
+    prepareBusyScene(&captured);
+    var screenshot: Screenshot = undefined;
+    captured.ppu.screenshot = &screenshot;
+
+    _ = captured.runFrame(.capture);
+
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&drawn.frontend.frame), std.mem.asBytes(&screenshot));
 }
 
 test "sprite 0 hit is set on a hidden scanline" {

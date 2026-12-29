@@ -44,4 +44,5 @@ fn workingDirectoryName(io: std.Io, arena: std.mem.Allocator) []const u8 {
 
 test {
     _ = Display;
+    _ = Frontend;
 }

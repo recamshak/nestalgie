@@ -18,7 +18,7 @@ const drive_path = std.fmt.comptimePrint("{d}:", .{drive_number});
 /// Paths are UTF-8 with `CONFIG_FATFS_API_ENCODING_UTF_8`.
 pub const root_path = drive_path;
 
-const FatError = error{ NoFatVolume, FatFsFailure };
+const FatError = error{ NoFatVolume, FileNotFound, FatFsFailure };
 
 device: c.sdspi_dev_handle_t,
 
@@ -173,6 +173,7 @@ fn checkFat(result: c.FRESULT) FatError!void {
     switch (result) {
         c.FR_OK => {},
         c.FR_NO_FILESYSTEM => return error.NoFatVolume,
+        c.FR_NO_FILE, c.FR_NO_PATH => return error.FileNotFound,
         else => {
             std.log.err("FatFs error {d}", .{result});
             return error.FatFsFailure;

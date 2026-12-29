@@ -16,12 +16,16 @@ fn discardLog(
 extern fn nestalgie_platform_poll_controller1() u8;
 extern fn nestalgie_platform_write_audio(samples: [*]const i16, sample_count: usize) void;
 /// Calls `nestalgie_add_file` for every file and `nestalgie_add_folder` for every subfolder except
-/// `.` and `..`, with `listing`. Returns false on failure.
-extern fn nestalgie_platform_list_folder(path: [*]const u8, path_len: usize, listing: *nestalgie.FolderListing) bool;
+/// `.` and `..`, with `listing`.
+extern fn nestalgie_platform_list_folder(path: [*]const u8, path_len: usize, listing: *nestalgie.FolderListing) ListResult;
 /// Returns a negative number on failure.
 extern fn nestalgie_platform_file_size(path: [*]const u8, path_len: usize) i32;
 /// Returns false unless it filled `contents`.
 extern fn nestalgie_platform_read_file(path: [*]const u8, path_len: usize, contents: [*]u8, contents_len: usize) bool;
+/// Follows `writeFile` of the frontend contract. Returns false on failure.
+extern fn nestalgie_platform_write_file(path: [*]const u8, path_len: usize, contents: [*]const u8, contents_len: usize) bool;
+
+const ListResult = enum(c_int) { listed, not_found, failed, _ };
 
 const Frontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
@@ -56,7 +60,11 @@ const Frontend = struct {
     pub fn presentFrame(_: *Frontend) void {}
 
     pub fn listFolder(_: *Frontend, path: []const u8, listing: *nestalgie.FolderListing) anyerror!void {
-        if (!nestalgie_platform_list_folder(path.ptr, path.len, listing)) return error.UnreadableFolder;
+        return switch (nestalgie_platform_list_folder(path.ptr, path.len, listing)) {
+            .listed => {},
+            .not_found => error.FileNotFound,
+            .failed, _ => error.UnreadableFolder,
+        };
     }
 
     pub fn readFile(_: *Frontend, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
@@ -65,6 +73,10 @@ const Frontend = struct {
         errdefer allocator.free(contents);
         if (!nestalgie_platform_read_file(path.ptr, path.len, contents.ptr, size)) return error.UnreadableFile;
         return contents;
+    }
+
+    pub fn writeFile(_: *Frontend, path: []const u8, contents: []const u8) anyerror!void {
+        if (!nestalgie_platform_write_file(path.ptr, path.len, contents.ptr, contents.len)) return error.UnwritableFile;
     }
 };
 
@@ -98,8 +110,8 @@ export fn nestalgie_add_folder(listing: *nestalgie.FolderListing, name: [*]const
     return true;
 }
 
-/// Runs the menu and the games started from it. `memory` holds the file names and the ROMs.
-/// The fixed buffer does not reuse the memory of a replaced ROM, so a real frontend needs another allocator.
+/// Runs the menu and the games started from it. `memory` holds the file names, the ROMs and the saves.
+/// The fixed buffer does not reuse the memory of a replaced ROM or of a save, so a real frontend needs another allocator.
 export fn nestalgie_run_menu(memory: [*]u8, memory_len: usize, sample_rate: u32) void {
     heap = .init(memory[0..memory_len]);
     main_loop.init(&frontend, heap.allocator(), .{ .path = "/games", .name = "Games" }, .init(&frontend, sample_rate, &frontend.audio_buffer));

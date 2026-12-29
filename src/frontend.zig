@@ -21,13 +21,16 @@
 //! A frontend can declare `pub const visible_scanline_range: ScanlineRange` to hide the scanlines outside it. They cost
 //! as little as those of a skipped frame. All scanlines are visible by default.
 //!
-//! A frontend passed to `MainLoop` also provides two file operations:
+//! A frontend passed to `MainLoop` also provides three file operations:
 //!
 //! - `listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void` calls `listing.addFile` for
 //!   every file of a folder and `listing.addFolder` for every subfolder except `.` and `..`, in any order and
-//!   without other filtering.
+//!   without other filtering. It returns `error.FileNotFound` if the folder does not exist.
 //! - `readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8` returns the contents of a file in
 //!   memory from `allocator`, which the caller frees.
+//! - `writeFile(*Frontend, path: []const u8, contents: []const u8) anyerror!void` creates a file and its missing parent
+//!   folders. It writes a temporary file and renames it to `path` once complete, so that an interrupted or failed write
+//!   leaves nothing at `path`. It fails if `path` already exists. The name of the temporary file does not end in `.sav`.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");
@@ -36,8 +39,8 @@ const Controller = @import("./controller.zig");
 
 pub const LoopControl = enum { keep_running, stop };
 
-/// Whether a frame writes pixels into frontend memory.
-pub const FrameVideo = enum { draw, skip };
+/// Whether a frame writes pixels into frontend memory, into a screenshot (see `Nes.captureFrame`) or not at all.
+pub const FrameVideo = enum { draw, capture, skip };
 
 /// Scanlines `first` to `last` of the picture, both included.
 pub const ScanlineRange = struct {
@@ -88,16 +91,25 @@ pub const FolderListing = struct {
 
     /// Removes the files whose name does not match.
     pub fn filterFiles(self: *FolderListing, comptime matches: fn (name: []const u8) bool) void {
+        self.filterNames(&self.files, matches);
+    }
+
+    /// Removes the subfolders whose name does not match.
+    pub fn filterFolders(self: *FolderListing, comptime matches: fn (name: []const u8) bool) void {
+        self.filterNames(&self.folders, matches);
+    }
+
+    fn filterNames(self: *FolderListing, names: *std.ArrayList([]const u8), comptime matches: fn (name: []const u8) bool) void {
         var kept_count: usize = 0;
-        for (self.files.items) |name| {
+        for (names.items) |name| {
             if (matches(name)) {
-                self.files.items[kept_count] = name;
+                names.items[kept_count] = name;
                 kept_count += 1;
             } else {
                 self.allocator.free(name);
             }
         }
-        self.files.shrinkRetainingCapacity(kept_count);
+        names.shrinkRetainingCapacity(kept_count);
     }
 
     fn addName(self: *FolderListing, names: *std.ArrayList([]const u8), name: []const u8) Allocator.Error!void {
@@ -146,9 +158,10 @@ pub fn assertValid(comptime Frontend: type) void {
 }
 
 /// The core frontend declarations are checked by `assertValid`.
-pub fn assertReadsFiles(comptime Frontend: type) void {
+pub fn assertAccessesFiles(comptime Frontend: type) void {
     expectFn(Frontend, "listFolder", fn (*Frontend, []const u8, *FolderListing) anyerror!void, "fn listFolder(*Frontend, path: []const u8, listing: *FolderListing) anyerror!void");
     expectFn(Frontend, "readFile", fn (*Frontend, []const u8, Allocator) anyerror![]u8, "fn readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8");
+    expectFn(Frontend, "writeFile", fn (*Frontend, []const u8, []const u8) anyerror!void, "fn writeFile(*Frontend, path: []const u8, contents: []const u8) anyerror!void");
 }
 
 fn expectFn(comptime Frontend: type, comptime name: []const u8, comptime Expected: type, comptime signature: []const u8) void {

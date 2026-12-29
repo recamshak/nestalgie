@@ -16,7 +16,10 @@ const line_count = (screen_height - 2 * margin) / font.glyph_size;
 const title_line = 0;
 const first_entry_line = 2;
 const bottom_line = line_count - 1;
-const page_size = bottom_line - 1 - first_entry_line;
+const save_hint_line = bottom_line - 1;
+const page_size = save_hint_line - first_entry_line;
+/// A UTF-8 character takes up to 4 bytes.
+const max_line_bytes = 4 * line_length;
 
 const black = 0x0F;
 const white = 0x30;
@@ -50,13 +53,15 @@ starting_folder: Folder,
 subfolder_path: std.ArrayList(u8) = .empty,
 listing: FolderListing,
 folder_failed: bool = false,
-/// Replaces the button hints while a controller is connected.
-error_message: ?[]const u8 = null,
+/// Replaces the button hints while a controller is connected, until the player presses another button.
+message: ?Line = null,
+/// Holds the text of `message` after a save.
+saved_message_buffer: ["Saved ".len + max_line_bytes + " #".len + std.fmt.count("{d}", .{std.math.maxInt(u32)})]u8 = undefined,
 selected: usize = 0,
 first_visible: usize = 0,
 previous_buttons: Controller.Status = .{},
-/// Whether the hints mention resuming the current game.
-can_resume: bool = false,
+/// Whether the hints mention resuming and saving the current game.
+is_game_loaded: bool = false,
 
 /// The slices of `starting_folder` must outlive the menu.
 pub fn init(allocator: std.mem.Allocator, starting_folder: Folder) Menu {
@@ -74,9 +79,9 @@ pub fn currentPath(self: *const Menu) []const u8 {
 }
 
 /// Shows the starting folder.
-pub fn open(self: *Menu, frontend: anytype, can_resume: bool) void {
+pub fn open(self: *Menu, frontend: anytype, is_game_loaded: bool) void {
     self.subfolder_path.clearRetainingCapacity();
-    self.can_resume = can_resume;
+    self.is_game_loaded = is_game_loaded;
     self.load(frontend);
 }
 
@@ -86,29 +91,56 @@ pub fn load(self: *Menu, frontend: anytype) void {
     self.selected = 0;
     self.first_visible = 0;
     self.folder_failed = false;
-    self.error_message = null;
+    self.message = null;
     frontend.listFolder(self.currentPath(), &self.listing) catch |err| {
         std.log.warn("cannot read the folder '{s}': {t}", .{ self.currentPath(), err });
         self.listing.clear();
         self.folder_failed = true;
-        self.error_message = if (self.inSubfolder()) "Cannot read  A: retry  B: up" else "Cannot read folder  A: retry";
         return;
     };
     self.listing.filterFiles(isGame);
+    self.listing.filterFolders(isVisible);
     std.mem.sort([]const u8, self.listing.folders.items, @as(usize, 0), isListedBefore);
     std.mem.sort([]const u8, self.listing.files.items, game_extension.len, isListedBefore);
 }
 
-pub fn showError(self: *Menu, err: anyerror) void {
-    self.error_message = switch (err) {
+/// File name of the highlighted game, or null if a game is not highlighted. Valid until the next `load`.
+pub fn selectedGame(self: *const Menu) ?[]const u8 {
+    if (self.entryCount() == 0) return null;
+    return switch (self.entry(self.selected)) {
+        .game => |file_name| file_name,
+        .folder => null,
+    };
+}
+
+pub fn showSaved(self: *Menu, game_name: []const u8, number: u32) void {
+    const buffer = &self.saved_message_buffer;
+    const shown_name = game_name[0..@min(game_name.len, max_line_bytes)];
+    const text = std.fmt.bufPrint(buffer, "Saved {s}", .{shown_name}) catch unreachable;
+    const suffix = std.fmt.bufPrint(buffer[text.len..], " #{d}", .{number}) catch unreachable;
+    self.message = .{ .text = text, .suffix = suffix };
+}
+
+pub fn showSaveError(self: *Menu) void {
+    self.message = .{ .text = "Cannot save" };
+}
+
+/// Shows why a game or a save cannot be started.
+pub fn showStartError(self: *Menu, err: anyerror) void {
+    const text = switch (err) {
         error.UnsupportedMapper => "Unsupported mapper",
         error.UnsupportedTrainer => "Unsupported trainer",
         error.MissingMagicNumber => "Not an iNES file",
         error.TruncatedRom => "Incomplete file",
         error.MissingPrgRom => "No program in this file",
         error.OutOfMemory => "Not enough memory",
+        error.NoSaves => "No saves for this game",
+        error.Damaged => "Damaged save",
+        error.IncompatibleVersion => "Save of another version",
+        error.WrongGame => "Save of another game",
         else => "Cannot read file",
     };
+    self.message = .{ .text = text };
 }
 
 /// Runs once per frame. Select and Start are left to `MainLoop`, which also hides buttons held since the menu opened.
@@ -119,6 +151,7 @@ pub fn update(self: *Menu, buttons: Controller.Status) Action {
     const pressed: Controller.Status = @bitCast(pressed_bits);
 
     if (pressed_bits == 0) return .none;
+    self.message = null;
     if (self.folder_failed and pressed.a == 1) return .reload;
     if (pressed.b == 1 and self.inSubfolder()) {
         self.leaveSubfolder();
@@ -127,12 +160,11 @@ pub fn update(self: *Menu, buttons: Controller.Status) Action {
     const count = self.entryCount();
     if (count == 0) return .none;
 
-    self.error_message = null;
     if (pressed.a == 1) switch (self.entry(self.selected)) {
         .game => |file_name| return .{ .start = file_name },
         .folder => |name| {
             self.enterSubfolder(name) catch |err| {
-                self.showError(err);
+                self.showStartError(err);
                 return .none;
             };
             return .reload;
@@ -192,6 +224,10 @@ fn isGame(file_name: []const u8) bool {
     return std.ascii.eqlIgnoreCase(std.fs.path.extension(file_name), game_extension);
 }
 
+fn isVisible(folder_name: []const u8) bool {
+    return folder_name[0] != '.';
+}
+
 /// Ignores the last `extension_length` bytes, which are not displayed.
 fn isListedBefore(extension_length: usize, a: []const u8, b: []const u8) bool {
     return switch (std.ascii.orderIgnoreCase(a[0 .. a.len - extension_length], b[0 .. b.len - extension_length])) {
@@ -213,7 +249,7 @@ fn line(self: *const Menu, index: usize, controller_connected: bool) Line {
     const count = self.entryCount();
     return switch (index) {
         title_line => .{ .text = self.title() },
-        first_entry_line...first_entry_line + page_size - 1 => {
+        first_entry_line...save_hint_line - 1 => {
             const row = index - first_entry_line;
             const entry_index = self.first_visible + row;
             if (entry_index < count) {
@@ -226,16 +262,24 @@ fn line(self: *const Menu, index: usize, controller_connected: bool) Line {
             if (row == 0 and !self.folder_failed) return .{ .text = "No .nes files in this folder" };
             return .{};
         },
-        bottom_line => .{
-            .text = if (controller_connected) self.error_message orelse self.hints() else "No controller connected",
-        },
+        save_hint_line => .{ .text = self.saveHints() },
+        bottom_line => if (controller_connected)
+            self.message orelse .{ .text = self.hints() }
+        else
+            .{ .text = "No controller connected" },
         else => .{},
     };
 }
 
+fn saveHints(self: *const Menu) []const u8 {
+    if (self.selectedGame() == null) return if (self.is_game_loaded) "Sel:save" else "";
+    return if (self.is_game_loaded) "Sel:save  Start:saves" else "Start:saves";
+}
+
 fn hints(self: *const Menu) []const u8 {
     const in_subfolder = self.inSubfolder();
-    if (self.can_resume) {
+    if (self.folder_failed) return if (in_subfolder) "Cannot read  A: retry  B: up" else "Cannot read folder  A: retry";
+    if (self.is_game_loaded) {
         // The full hint only fits in a line with less spacing and without the page buttons.
         if (self.entryCount() == 0) return if (in_subfolder) "B:up Sel+Start:resume" else "Sel+Start:resume";
         return switch (self.entry(self.selected)) {

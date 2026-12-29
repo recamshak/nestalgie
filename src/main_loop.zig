@@ -1,4 +1,4 @@
-//! The main loop of frontends that can read files. It switches between the menu and the game.
+//! The main loop of frontends that can access files. It switches between the menu and the game.
 const std = @import("std");
 const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Cartridge = @import("./cartridge.zig").Cartridge;
@@ -8,14 +8,22 @@ const FolderListing = frontend_contract.FolderListing;
 const LoopControl = frontend_contract.LoopControl;
 const Menu = @import("./menu.zig");
 const Nes = @import("./nes.zig").Nes;
+const SaveFolder = @import("./save_folder.zig");
+const save_file = @import("./save_file.zig");
 
 const menu_frames_per_second = 60;
 
 pub fn MainLoop(comptime Frontend: type) type {
-    comptime frontend_contract.assertReadsFiles(Frontend);
+    comptime frontend_contract.assertAccessesFiles(Frontend);
     return struct {
         const Self = @This();
         const Screen = enum { menu, game };
+
+        /// Too large for the stack of the ESP32.
+        const SaveBuffers = struct {
+            screenshot: save_file.Screenshot,
+            save: [save_file.len]u8,
+        };
 
         frontend: *Frontend,
         allocator: std.mem.Allocator,
@@ -27,13 +35,18 @@ pub fn MainLoop(comptime Frontend: type) type {
         /// controller, until all are released.
         waiting_for_release: bool = true,
         controller_connected: bool = false,
+        /// The buttons among Select and Start that were down since the last time both were up.
+        pressed_shortcut_buttons: Controller.Status = .{},
         /// Owned by `allocator`. The cartridge of `nes` points into it. Empty until a game is loaded.
         rom: []const u8 = &.{},
+        /// Owned by `allocator`. The path of the file that `rom` was read from.
+        rom_path: []const u8 = &.{},
         cartridge_memory: Cartridge.Memory = .{},
         nes: Nes(Frontend) = undefined,
 
         /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the file
-        /// names and the ROM, or two ROMs while a game replaces another. Call `openMenu` or `startGame` before `run`.
+        /// names and the ROM, or two ROMs while a game replaces another. It also holds a save while it is written or read, and
+        /// the screenshot of the save while it is written. Call `openMenu` or `startGame` before `run`.
         pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput(Frontend)) void {
             self.* = .{
                 .frontend = frontend,
@@ -46,6 +59,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         pub fn deinit(self: *Self) void {
             self.menu.deinit();
             self.allocator.free(self.rom);
+            self.allocator.free(self.rom_path);
         }
 
         /// Opens the menu in the starting folder. A running game is frozen.
@@ -56,7 +70,12 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         fn switchTo(self: *Self, screen: Screen) void {
             self.screen = screen;
+            self.waitForRelease();
+        }
+
+        fn waitForRelease(self: *Self) void {
             self.waiting_for_release = true;
+            self.pressed_shortcut_buttons = .{};
         }
 
         fn isGameLoaded(self: *const Self) bool {
@@ -66,15 +85,28 @@ pub fn MainLoop(comptime Frontend: type) type {
         /// Starts the game from a cold start while the menu is open or before `run`. It receives no buttons until all of them are
         /// released. On failure, the current game stays loaded.
         pub fn startGame(self: *Self, path: []const u8) !void {
+            try self.replaceGame(path, null);
+        }
+
+        /// Continues the game from `save`, or starts it from a cold start without one.
+        fn replaceGame(self: *Self, path: []const u8, save: ?[]const u8) !void {
             std.debug.assert(self.screen == .menu);
+            const rom_path = try self.allocator.dupe(u8, path);
+            errdefer self.allocator.free(rom_path);
             const rom = try self.frontend.readFile(path, self.allocator);
             errdefer self.allocator.free(rom);
             const cartridge = try Cartridge.load(rom, &self.cartridge_memory);
+            if (save) |bytes| {
+                try self.nes.initFromSave(self.frontend, cartridge, &self.audio, rom, bytes);
+            } else {
+                self.cartridge_memory = .{};
+                self.nes.init(self.frontend, cartridge, &self.audio);
+            }
 
             self.allocator.free(self.rom);
+            self.allocator.free(self.rom_path);
             self.rom = rom;
-            self.cartridge_memory = .{};
-            self.nes.init(self.frontend, cartridge, &self.audio);
+            self.rom_path = rom_path;
             self.switchTo(.game);
         }
 
@@ -85,12 +117,16 @@ pub fn MainLoop(comptime Frontend: type) type {
                 var buttons = self.fetchButtons();
                 const lost_controller = was_connected and !self.controller_connected;
                 if (lost_controller and self.screen == .game) self.openMenu();
+                const shortcut = self.releasedShortcut(buttons);
                 if (buttons.select == 1 and buttons.start == 1) {
                     self.toggleMenu();
                     buttons = .{};
                 }
                 switch (self.screen) {
-                    .menu => self.runMenuFrame(buttons),
+                    .menu => if (shortcut == .save and self.isGameLoaded())
+                        self.runSaveFrame()
+                    else
+                        self.runMenuFrame(buttons, shortcut == .load),
                     .game => self.nes.runFrontendFrame(buttons),
                 }
             }
@@ -101,11 +137,23 @@ pub fn MainLoop(comptime Frontend: type) type {
             const status = self.frontend.fetchController1();
             self.controller_connected = status != null;
             const buttons = status orelse {
-                self.waiting_for_release = true;
+                self.waitForRelease();
                 return .{};
             };
             if (buttons == Controller.Status{}) self.waiting_for_release = false;
             return if (self.waiting_for_release) .{} else buttons;
+        }
+
+        /// Acts on the release so that Select+Start does not trigger a shortcut, whichever button is pressed or released first.
+        fn releasedShortcut(self: *Self, buttons: Controller.Status) ?enum { save, load } {
+            const pressed = self.pressed_shortcut_buttons;
+            if (buttons.select == 1 or buttons.start == 1) {
+                self.pressed_shortcut_buttons = .{ .select = pressed.select | buttons.select, .start = pressed.start | buttons.start };
+                return null;
+            }
+            self.pressed_shortcut_buttons = .{};
+            if (pressed.select == pressed.start) return null;
+            return if (pressed.select == 1) .save else .load;
         }
 
         fn toggleMenu(self: *Self) void {
@@ -115,26 +163,90 @@ pub fn MainLoop(comptime Frontend: type) type {
             }
         }
 
-        fn runMenuFrame(self: *Self, buttons: Controller.Status) void {
+        fn runMenuFrame(self: *Self, buttons: Controller.Status, loads_newest_save: bool) void {
             if (self.frontend.drawNextFrame()) {
                 self.menu.draw(self.frontend, self.controller_connected);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
+            if (loads_newest_save) {
+                if (self.menu.selectedGame()) |file_name| self.startFromMenu(file_name, .newest_save);
+                return;
+            }
             switch (self.menu.update(buttons)) {
                 .none => {},
                 .reload => self.menu.load(self.frontend),
-                .start => |file_name| self.startSelectedGame(file_name) catch |err| {
-                    std.log.warn("cannot start '{s}': {t}", .{ file_name, err });
-                    self.menu.showError(err);
+                .start => |file_name| self.startFromMenu(file_name, .cold_start),
+            }
+        }
+
+        const StartingPoint = enum { cold_start, newest_save };
+
+        fn startFromMenu(self: *Self, file_name: []const u8, starting_point: StartingPoint) void {
+            self.startSelectedGame(file_name, starting_point) catch |err| {
+                std.log.warn("cannot start '{s}' from {t}: {t}", .{ file_name, starting_point, err });
+                self.menu.showStartError(err);
+            };
+        }
+
+        fn startSelectedGame(self: *Self, file_name: []const u8, starting_point: StartingPoint) !void {
+            const path = try std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
+            defer self.allocator.free(path);
+            switch (starting_point) {
+                .cold_start => try self.startGame(path),
+                .newest_save => {
+                    const folder: SaveFolder = try .init(self.allocator, path);
+                    defer folder.deinit();
+                    const save = try folder.readNewest(self.frontend);
+                    defer self.allocator.free(save);
+                    try self.replaceGame(path, save);
                 },
             }
         }
 
-        fn startSelectedGame(self: *Self, file_name: []const u8) !void {
-            const path = try std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
-            defer self.allocator.free(path);
-            try self.startGame(path);
+        /// Takes the place of a menu frame and shows the saved picture.
+        fn runSaveFrame(self: *Self) void {
+            const number = self.saveGame() catch |err| {
+                std.log.warn("cannot save '{s}': {t}", .{ self.rom_path, err });
+                return self.menu.showSaveError();
+            };
+            self.menu.showSaved(std.fs.path.stem(self.rom_path), number);
+        }
+
+        /// Advances the game by one frame and returns the number of the save.
+        fn saveGame(self: *Self) !u32 {
+            const buffers = try self.allocator.create(SaveBuffers);
+            defer self.allocator.destroy(buffers);
+            try self.captureMutedFrame(&buffers.screenshot);
+            if (self.frontend.drawNextFrame()) {
+                self.drawScreenshot(&buffers.screenshot);
+                self.frontend.presentFrame();
+            }
+            self.playSilentFrame();
+
+            self.nes.save(self.rom, &buffers.screenshot, &buffers.save);
+            const folder: SaveFolder = try .init(self.allocator, self.rom_path);
+            defer folder.deinit();
+            return folder.add(self.frontend, &buffers.save);
+        }
+
+        fn captureMutedFrame(self: *Self, screenshot: *save_file.Screenshot) !void {
+            // Twice the samples of a frame, so that the buffer never fills up and reaches the frontend.
+            const discarded_samples = try self.allocator.alloc(i16, 2 * self.audio.sample_rate / menu_frames_per_second);
+            defer self.allocator.free(discarded_samples);
+            const audible = self.audio;
+            defer self.audio = audible;
+            self.audio = .init(self.frontend, audible.sample_rate, discarded_samples);
+            self.nes.captureFrame(screenshot);
+        }
+
+        fn drawScreenshot(self: *Self, screenshot: *const save_file.Screenshot) void {
+            const visible = frontend_contract.visibleScanlineRange(Frontend);
+            for (visible.first..@as(usize, visible.last) + 1) |y| {
+                const pixels = self.frontend.beginScanline(@intCast(y));
+                for (pixels, screenshot[y]) |*pixel, color_index| pixel.* = self.frontend.palette[color_index];
+                self.frontend.endScanline(@intCast(y));
+            }
         }
 
         fn playSilentFrame(self: *Self) void {
@@ -147,174 +259,243 @@ const font = @import("./font.zig");
 const test_harness = @import("./test_harness.zig");
 const buildRom = test_harness.buildRom;
 
+const TestFrontend = TestFrontendShowing(.{});
+
 /// Keeps the last drawn picture and serves files from memory.
-const TestFrontend = struct {
-    const black = 0x0F;
-    const white = 0x30;
+fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type {
+    return struct {
+        const Self = @This();
+        pub const visible_scanline_range = scanlines;
 
-    const File = struct {
-        name: []const u8,
-        /// Null makes the file unreadable.
-        contents: ?[]const u8 = "",
+        const black = 0x0F;
+        const white = 0x30;
+
+        const File = struct {
+            name: []const u8,
+            /// Null makes the file unreadable.
+            contents: ?[]const u8 = "",
+        };
+
+        const Folder = struct {
+            path: []const u8,
+            /// Null makes the folder unreadable.
+            files: ?[]const File = &.{},
+        };
+
+        const WrittenFile = struct {
+            path: []const u8,
+            contents: []u8,
+        };
+
+        palette: [64]u8 = std.simd.iota(u8, 64),
+        /// Subfolders are the folders whose path is one level deeper.
+        folders: []const Folder,
+        /// Owned by `std.testing.allocator`.
+        written_files: std.ArrayList(WrittenFile) = .empty,
+        writes_fail: bool = false,
+        /// Null while no controller is connected.
+        controller1: ?Controller.Status = .{},
+        frames_left: usize = 0,
+        picture: [240][256]u8 = undefined,
+        audio_buffers: [2][256]i16 = undefined,
+        filling_buffer_index: u1 = 0,
+        handed_over_samples: usize = 0,
+        /// The first samples handed over.
+        samples: [16 * 1024]i16 = undefined,
+
+        fn deinit(self: *Self) void {
+            for (self.written_files.items) |file| {
+                std.testing.allocator.free(file.path);
+                std.testing.allocator.free(file.contents);
+            }
+            self.written_files.deinit(std.testing.allocator);
+        }
+
+        pub fn beginScanline(self: *Self, y: u8) *[256]u8 {
+            std.debug.assert(visible_scanline_range.contains(y));
+            return &self.picture[y];
+        }
+
+        pub fn endScanline(_: *Self, _: u8) void {}
+
+        pub fn swapAudioBuffer(self: *Self, filled: []i16) []i16 {
+            std.debug.assert(filled.ptr == &self.audio_buffers[self.filling_buffer_index]);
+            const kept = self.samples[@min(self.handed_over_samples, self.samples.len)..];
+            const kept_count = @min(kept.len, filled.len);
+            @memcpy(kept[0..kept_count], filled[0..kept_count]);
+            self.handed_over_samples += filled.len;
+            self.filling_buffer_index +%= 1;
+            return &self.audio_buffers[self.filling_buffer_index];
+        }
+
+        pub fn fetchController1(self: *Self) ?Controller.Status {
+            return self.controller1;
+        }
+
+        pub fn pollInput(self: *Self) LoopControl {
+            if (self.frames_left == 0) return .stop;
+            self.frames_left -= 1;
+            return .keep_running;
+        }
+
+        pub fn drawNextFrame(_: *Self) bool {
+            return true;
+        }
+
+        pub fn presentFrame(_: *Self) void {}
+
+        pub fn listFolder(self: *Self, path: []const u8, listing: *FolderListing) anyerror!void {
+            var is_found = false;
+            for (self.written_files.items) |file| {
+                if (!std.mem.eql(u8, std.fs.path.dirnamePosix(file.path).?, path)) continue;
+                is_found = true;
+                try listing.addFile(std.fs.path.basenamePosix(file.path));
+            }
+            if (self.folderAt(path)) |folder| {
+                is_found = true;
+                for (folder.files orelse return error.AccessDenied) |file| try listing.addFile(file.name);
+            }
+            if (!is_found) return error.FileNotFound;
+            for (self.folders) |folder| {
+                const parent = std.fs.path.dirnamePosix(folder.path) orelse continue;
+                if (std.mem.eql(u8, parent, path)) try listing.addFolder(std.fs.path.basenamePosix(folder.path));
+            }
+        }
+
+        pub fn readFile(self: *Self, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
+            for (self.written_files.items) |file| {
+                if (std.mem.eql(u8, file.path, path)) return allocator.dupe(u8, file.contents);
+            }
+            const folder = self.folderAt(std.fs.path.dirnamePosix(path).?) orelse return error.FileNotFound;
+            for (folder.files orelse return error.AccessDenied) |file| {
+                if (!std.mem.eql(u8, std.fs.path.basenamePosix(path), file.name)) continue;
+                return allocator.dupe(u8, file.contents orelse return error.AccessDenied);
+            }
+            return error.FileNotFound;
+        }
+
+        pub fn writeFile(self: *Self, path: []const u8, contents: []const u8) anyerror!void {
+            if (self.writes_fail) return error.NoSpaceLeft;
+            const allocator = std.testing.allocator;
+            const path_copy = try allocator.dupe(u8, path);
+            errdefer allocator.free(path_copy);
+            const contents_copy = try allocator.dupe(u8, contents);
+            errdefer allocator.free(contents_copy);
+            try self.written_files.append(allocator, .{ .path = path_copy, .contents = contents_copy });
+        }
+
+        fn folderAt(self: *Self, path: []const u8) ?Folder {
+            for (self.folders) |folder| if (std.mem.eql(u8, folder.path, path)) return folder;
+            return null;
+        }
     };
+}
 
-    const Folder = struct {
-        path: []const u8,
-        /// Null makes the folder unreadable.
-        files: ?[]const File = &.{},
-    };
-
-    palette: [64]u8 = std.simd.iota(u8, 64),
-    /// Subfolders are the folders whose path is one level deeper.
-    folders: []const Folder,
-    /// Null while no controller is connected.
-    controller1: ?Controller.Status = .{},
-    frames_left: usize = 0,
-    picture: [240][256]u8 = undefined,
-    audio_buffers: [2][256]i16 = undefined,
-    filling_buffer_index: u1 = 0,
-    handed_over_samples: usize = 0,
-    /// The first samples handed over.
-    samples: [16 * 1024]i16 = undefined,
-
-    pub fn beginScanline(self: *TestFrontend, y: u8) *[256]u8 {
-        return &self.picture[y];
-    }
-
-    pub fn endScanline(_: *TestFrontend, _: u8) void {}
-
-    pub fn swapAudioBuffer(self: *TestFrontend, filled: []i16) []i16 {
-        std.debug.assert(filled.ptr == &self.audio_buffers[self.filling_buffer_index]);
-        const kept = self.samples[@min(self.handed_over_samples, self.samples.len)..];
-        const kept_count = @min(kept.len, filled.len);
-        @memcpy(kept[0..kept_count], filled[0..kept_count]);
-        self.handed_over_samples += filled.len;
-        self.filling_buffer_index +%= 1;
-        return &self.audio_buffers[self.filling_buffer_index];
-    }
-
-    pub fn fetchController1(self: *TestFrontend) ?Controller.Status {
-        return self.controller1;
-    }
-
-    pub fn pollInput(self: *TestFrontend) LoopControl {
-        if (self.frames_left == 0) return .stop;
-        self.frames_left -= 1;
-        return .keep_running;
-    }
-
-    pub fn drawNextFrame(_: *TestFrontend) bool {
-        return true;
-    }
-
-    pub fn presentFrame(_: *TestFrontend) void {}
-
-    pub fn listFolder(self: *TestFrontend, path: []const u8, listing: *FolderListing) anyerror!void {
-        const files = try self.filesIn(path);
-        for (files) |file| try listing.addFile(file.name);
-        for (self.folders) |folder| {
-            const parent = std.fs.path.dirnamePosix(folder.path) orelse continue;
-            if (std.mem.eql(u8, parent, path)) try listing.addFolder(std.fs.path.basenamePosix(folder.path));
-        }
-    }
-
-    pub fn readFile(self: *TestFrontend, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
-        const files = try self.filesIn(std.fs.path.dirnamePosix(path) orelse return error.FileNotFound);
-        for (files) |file| {
-            if (!std.mem.eql(u8, std.fs.path.basenamePosix(path), file.name)) continue;
-            return allocator.dupe(u8, file.contents orelse return error.AccessDenied);
-        }
-        return error.FileNotFound;
-    }
-
-    fn filesIn(self: *TestFrontend, path: []const u8) ![]const File {
-        for (self.folders) |folder| {
-            if (std.mem.eql(u8, folder.path, path)) return folder.files orelse error.AccessDenied;
-        }
-        return error.FileNotFound;
-    }
-};
+const TestSystem = TestSystemWith(TestFrontend);
 
 /// Drives a `MainLoop` through controller input and reads the text of the picture.
-const TestSystem = struct {
-    const Line = struct { text: []const u8, highlighted: bool };
+fn TestSystemWith(comptime SystemFrontend: type) type {
+    return struct {
+        const Self = @This();
+        const Line = struct { text: []const u8, highlighted: bool };
 
-    frontend: TestFrontend,
-    main_loop: MainLoop(TestFrontend),
-    line_buffer: [30]u8,
-    /// Used by `openMenu` only.
-    starting_folder: [1]TestFrontend.Folder,
+        frontend: SystemFrontend,
+        main_loop: MainLoop(SystemFrontend),
+        line_buffer: [30]u8,
+        /// Used by `openMenu` only.
+        starting_folder: [1]SystemFrontend.Folder,
 
-    fn init(self: *TestSystem, folders: []const TestFrontend.Folder) void {
-        std.testing.log_level = .err;
-        self.frontend = .{ .folders = folders };
-        self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .init(
-            &self.frontend,
-            44_100,
-            &self.frontend.audio_buffers[0],
-        ));
-    }
-
-    fn openMenu(self: *TestSystem, files: ?[]const TestFrontend.File) void {
-        self.starting_folder = .{.{ .path = "games", .files = files }};
-        self.openMenuWithFolders(&self.starting_folder);
-    }
-
-    /// The menu starts in the folder `games`.
-    fn openMenuWithFolders(self: *TestSystem, folders: []const TestFrontend.Folder) void {
-        self.init(folders);
-        self.main_loop.openMenu();
-        self.hold(.{}, 1);
-    }
-
-    fn deinit(self: *TestSystem) void {
-        self.main_loop.deinit();
-    }
-
-    fn hold(self: *TestSystem, buttons: ?Controller.Status, frames: usize) void {
-        self.frontend.controller1 = buttons;
-        self.frontend.frames_left = frames;
-        self.main_loop.run();
-    }
-
-    fn press(self: *TestSystem, buttons: Controller.Status) void {
-        self.hold(buttons, 1);
-        self.hold(.{}, 1);
-    }
-
-    /// Samples handed over to the frontend plus those in the buffer being filled.
-    fn producedSampleCount(self: *const TestSystem) usize {
-        return self.frontend.handed_over_samples + self.main_loop.audio.pendingSamples().len;
-    }
-
-    fn line(self: *TestSystem, index: usize) !Line {
-        const top = 8 + index * 8;
-        const highlighted = self.frontend.picture[top + 7][8 + 29 * 8 + 7] == TestFrontend.white;
-        const ink: u8 = if (highlighted) TestFrontend.black else TestFrontend.white;
-        for (&self.line_buffer, 0..) |*char, column| {
-            var glyph: font.Glyph = @splat(0);
-            for (&glyph, 0..) |*bits, y| {
-                for (self.frontend.picture[top + y][8 + column * 8 ..][0..8], 0..) |pixel, x| {
-                    if (pixel == ink) bits.* |= @as(u8, 1) << @intCast(x);
-                }
-            }
-            char.* = for (' '..'~' + 1) |candidate| {
-                if (std.mem.eql(u8, &glyph, &font.glyph(@intCast(candidate)))) break @intCast(candidate);
-            } else return error.UnknownGlyph;
+        fn init(self: *Self, folders: []const SystemFrontend.Folder) void {
+            std.testing.log_level = .err;
+            self.frontend = .{ .folders = folders };
+            self.initMainLoop();
         }
-        return .{ .text = std.mem.trimEnd(u8, &self.line_buffer, " "), .highlighted = highlighted };
-    }
 
-    fn expectLine(self: *TestSystem, index: usize, text: []const u8) !void {
-        try std.testing.expectEqualStrings(text, (try self.line(index)).text);
-    }
+        fn initMainLoop(self: *Self) void {
+            self.main_loop.init(&self.frontend, std.testing.allocator, .{ .path = "games", .name = "My games" }, .init(
+                &self.frontend,
+                44_100,
+                &self.frontend.audio_buffers[0],
+            ));
+        }
 
-    fn expectSelected(self: *TestSystem, index: usize, text: []const u8) !void {
-        const selected = try self.line(index);
-        try std.testing.expectEqualStrings(text, selected.text);
-        try std.testing.expect(selected.highlighted);
-    }
-};
+        fn openMenu(self: *Self, files: ?[]const SystemFrontend.File) void {
+            self.starting_folder = .{.{ .path = "games", .files = files }};
+            self.openMenuWithFolders(&self.starting_folder);
+        }
+
+        /// The menu starts in the folder `games`.
+        fn openMenuWithFolders(self: *Self, folders: []const SystemFrontend.Folder) void {
+            self.init(folders);
+            self.main_loop.openMenu();
+            self.hold(.{}, 1);
+        }
+
+        fn deinit(self: *Self) void {
+            self.main_loop.deinit();
+            self.frontend.deinit();
+        }
+
+        /// Keeps the files.
+        fn restart(self: *Self) void {
+            self.main_loop.deinit();
+            self.frontend.filling_buffer_index = 0;
+            self.initMainLoop();
+            self.main_loop.openMenu();
+            self.hold(.{}, 1);
+        }
+
+        fn expectWrittenFiles(self: *const Self, paths: []const []const u8) !void {
+            const files = self.frontend.written_files.items;
+            try std.testing.expectEqual(paths.len, files.len);
+            for (paths, files) |path, file| try std.testing.expectEqualStrings(path, file.path);
+        }
+
+        fn hold(self: *Self, buttons: ?Controller.Status, frames: usize) void {
+            self.frontend.controller1 = buttons;
+            self.frontend.frames_left = frames;
+            self.main_loop.run();
+        }
+
+        fn press(self: *Self, buttons: Controller.Status) void {
+            self.hold(buttons, 1);
+            self.hold(.{}, 1);
+        }
+
+        /// Samples handed over to the frontend plus those in the buffer being filled.
+        fn producedSampleCount(self: *const Self) usize {
+            return self.frontend.handed_over_samples + self.main_loop.audio.pendingSamples().len;
+        }
+
+        fn line(self: *Self, index: usize) !Line {
+            const top = 8 + index * 8;
+            const highlighted = self.frontend.picture[top + 7][8 + 29 * 8 + 7] == SystemFrontend.white;
+            const ink: u8 = if (highlighted) SystemFrontend.black else SystemFrontend.white;
+            for (&self.line_buffer, 0..) |*char, column| {
+                var glyph: font.Glyph = @splat(0);
+                for (&glyph, 0..) |*bits, y| {
+                    for (self.frontend.picture[top + y][8 + column * 8 ..][0..8], 0..) |pixel, x| {
+                        if (pixel == ink) bits.* |= @as(u8, 1) << @intCast(x);
+                    }
+                }
+                char.* = for (' '..'~' + 1) |candidate| {
+                    if (std.mem.eql(u8, &glyph, &font.glyph(@intCast(candidate)))) break @intCast(candidate);
+                } else return error.UnknownGlyph;
+            }
+            return .{ .text = std.mem.trimEnd(u8, &self.line_buffer, " "), .highlighted = highlighted };
+        }
+
+        fn expectLine(self: *Self, index: usize, text: []const u8) !void {
+            try std.testing.expectEqualStrings(text, (try self.line(index)).text);
+        }
+
+        fn expectSelected(self: *Self, index: usize, text: []const u8) !void {
+            const selected = try self.line(index);
+            try std.testing.expectEqualStrings(text, selected.text);
+            try std.testing.expect(selected.highlighted);
+        }
+    };
+}
 
 const select_start: Controller.Status = .{ .select = 1, .start = 1 };
 
@@ -819,4 +1000,336 @@ test "after a failed load the current game resumes, and another game can replace
     for (0..2) |_| system.press(.{ .down = 1 });
     system.press(.{ .a = 1 });
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0x77 }, ram[0..3]);
+}
+
+test "folders whose name starts with a dot are not listed" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{ .{ .path = "games" }, .{ .path = "games/.save" }, .{ .path = "games/a.b" } });
+    defer system.deinit();
+
+    try system.expectSelected(2, "a.b/");
+    try system.expectLine(3, "");
+}
+
+const select: Controller.Status = .{ .select = 1 };
+const start: Controller.Status = .{ .start = 1 };
+
+/// Plays a tone and changes the backdrop color several times per scanline, so that every frame has a different picture.
+const tone_and_colors = [_]u8{
+    0xA9, 0x01, 0x8D, 0x15, 0x40, // LDA #$01; STA $4015
+    0xA9, 0xBF, 0x8D, 0x00, 0x40, // LDA #$BF; STA $4000
+    0xA9, 0xFD, 0x8D, 0x02, 0x40, // LDA #$FD; STA $4002
+    0xA9, 0x08, 0x8D, 0x03, 0x40, // LDA #$08; STA $4003
+    0xA9, 0x3F, 0x8D, 0x06, 0x20, // $C114: LDA #$3F; STA $2006
+    0xA9, 0x00, 0x8D, 0x06, 0x20, // LDA #$00; STA $2006
+    0xE6, 0x00, 0xA5, 0x00, 0x8D, 0x07, 0x20, // INC $00; LDA $00; STA $2007
+    0xD0, 0xED, // BNE $C114
+    0xE6, 0x01, // INC $01
+    0x4C, 0x14, 0xC1, // JMP $C114
+};
+
+test "Select saves the running game, whatever is highlighted, and Start loads its newest save after a restart" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "Castlevania.nes", .contents = &rom }, .{ .name = "other.nes" } });
+    defer system.deinit();
+    const ram = &system.main_loop.nes.internal_ram;
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(select);
+    system.press(select_start);
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(.{ .down = 1 });
+
+    system.press(select);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.hold(.{}, 1);
+    try system.expectLine(27, "Saved Castlevania #2");
+    try system.expectSelected(3, "other");
+    try system.expectWrittenFiles(&.{ "games/.save/Castlevania/1.sav", "games/.save/Castlevania/2.sav" });
+    const reads_at_save = ram[1];
+    system.press(.{ .up = 1 });
+    try system.expectLine(27, "A:start Sel+Start:resume");
+
+    system.restart();
+    system.hold(start, 1);
+    try std.testing.expectEqual(.menu, system.main_loop.screen);
+    system.hold(.{}, 1);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expectEqualSlices(u8, &.{ 1, reads_at_save }, ram[0..2]);
+}
+
+test "a game loaded from a save receives no buttons until all of them are released" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(select);
+
+    system.hold(start, 1);
+    system.hold(.{ .right = 1 }, 1);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    system.hold(.{ .right = 1, .a = 1 }, 2);
+    const ram = &system.main_loop.nes.internal_ram;
+    try std.testing.expectEqual(0, ram[0]);
+    system.hold(.{}, 1);
+    system.hold(.{ .a = 1 }, 1);
+    try std.testing.expectEqual(1, ram[0]);
+}
+
+test "Start loads a save while another game is running, and saving afterwards numbers the saves of the loaded game" {
+    const first = buildRom(0, 1, &.{ 0xA9, 0x11, 0x85, 0x02, 0x4C, 0x04, 0xC1 }); // LDA #$11; STA $02; JMP *
+    const second = buildRom(4, 1, &.{ 0xA9, 0x22, 0x85, 0x02, 0x4C, 0x04, 0xC1 }); // LDA #$22; STA $02; JMP *
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "1.nes", .contents = &first }, .{ .name = "2.nes", .contents = &second } });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(select);
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    const ram = &system.main_loop.nes.internal_ram;
+    try std.testing.expectEqual(0x22, ram[2]);
+
+    system.press(select_start);
+    system.press(start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expectEqual(0x11, ram[2]);
+
+    system.hold(.{}, 1);
+    system.press(select_start);
+    system.press(select);
+    try system.expectWrittenFiles(&.{ "games/.save/1/1.sav", "games/.save/1/2.sav" });
+}
+
+test "Start shows a message for a game without saves and does nothing on a folder, and Select does nothing without a running game" {
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{ .{ .path = "games", .files = &.{.{ .name = "a.nes" }} }, .{ .path = "games/folder" } });
+    defer system.deinit();
+
+    system.press(start);
+    system.press(select);
+    system.hold(.{}, 1);
+    try system.expectSelected(2, "folder/");
+    try system.expectLine(27, "A: open  L/R: page");
+    system.press(.{ .down = 1 });
+    system.press(start);
+    system.hold(.{}, 1);
+    try system.expectLine(27, "No saves for this game");
+    try system.expectWrittenFiles(&.{});
+}
+
+test "the save hints depend on the running game and on the highlighted entry" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{ .{ .path = "games", .files = &.{.{ .name = "a.nes", .contents = &rom }} }, .{ .path = "games/folder" } });
+    defer system.deinit();
+
+    try system.expectLine(26, "");
+    system.press(.{ .down = 1 });
+    try system.expectLine(26, "Start:saves");
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    try system.expectLine(26, "Sel:save");
+    system.press(.{ .down = 1 });
+    try system.expectLine(26, "Sel:save  Start:saves");
+}
+
+test "Select+Start never saves or loads, whichever button is pressed or released first" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    // Without a running game, Select+Start leaves the menu open.
+    for ([_]Controller.Status{ select, start }) |first| {
+        for ([_]Controller.Status{ select, start }) |last| {
+            for ([_]Controller.Status{ first, select_start, last, .{} }) |buttons| system.hold(buttons, 1);
+            system.hold(.{}, 1);
+            try system.expectLine(27, "A: start  L/R: page");
+        }
+    }
+
+    system.press(.{ .a = 1 });
+    for ([_]Controller.Status{ select, start }) |first| {
+        for ([_]Controller.Status{ select, start }) |last| {
+            for ([_]@TypeOf(system.main_loop.screen){ .menu, .game }) |screen| {
+                for ([_]Controller.Status{ first, select_start, last, .{} }) |buttons| system.hold(buttons, 1);
+                try std.testing.expectEqual(screen, system.main_loop.screen);
+            }
+        }
+    }
+    try system.expectWrittenFiles(&.{});
+}
+
+test "losing the controller while Select is held does not save" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+
+    system.hold(select, 1);
+    system.hold(null, 1);
+    system.hold(.{}, 2);
+
+    try system.expectWrittenFiles(&.{});
+}
+
+test "a save shows and stores the frame it runs, without sound, and the game resumes after it" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    const files = [_]TestFrontend.File{.{ .name = "a.nes", .contents = &rom }};
+    var reference: TestSystem = undefined;
+    reference.openMenu(&files);
+    defer reference.deinit();
+    var system: TestSystem = undefined;
+    system.openMenu(&files);
+    defer system.deinit();
+    for ([_]*TestSystem{ &reference, &system }) |started| {
+        started.press(.{ .a = 1 });
+        started.hold(.{}, 4);
+    }
+    const samples_before_pause = system.producedSampleCount();
+    const heard = system.frontend.samples[0..samples_before_pause];
+    try std.testing.expect(std.mem.max(i16, heard[0..system.frontend.handed_over_samples]) > 0);
+
+    system.press(select_start);
+    system.hold(select, 1);
+    system.hold(.{}, 1);
+
+    reference.hold(.{}, 1);
+    const picture = std.mem.asBytes(&reference.frontend.picture);
+    try std.testing.expect(!std.mem.eql(u8, picture[0..256], picture[239 * 256 ..]));
+    const save = system.frontend.written_files.items[0].contents;
+    try std.testing.expectEqualSlices(u8, picture, std.mem.asBytes(try save_file.readScreenshot(save)));
+    try std.testing.expectEqualSlices(u8, picture, std.mem.asBytes(&system.frontend.picture));
+    system.hold(.{}, 3);
+    const silent_samples = 7 * (44_100 / menu_frames_per_second);
+    try std.testing.expectEqual(samples_before_pause + silent_samples, system.producedSampleCount());
+    const menu_samples = system.frontend.samples[samples_before_pause..system.frontend.handed_over_samples];
+    try std.testing.expect(std.mem.allEqual(i16, menu_samples, 0));
+    try std.testing.expect(std.mem.allEqual(i16, system.main_loop.audio.pendingSamples(), 0));
+
+    system.press(select_start);
+    reference.hold(.{}, 2);
+    try std.testing.expectEqual(reference.main_loop.nes.total_cpu_cycles, system.main_loop.nes.total_cpu_cycles);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&reference.frontend.picture), std.mem.asBytes(&system.frontend.picture));
+}
+
+test "a frontend that hides scanlines writes the same save as one that shows all" {
+    const rom = buildRom(0, 1, &tone_and_colors);
+    const CroppedFrontend = TestFrontendShowing(.{ .first = 24, .last = 200 });
+    var full: TestSystem = undefined;
+    full.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer full.deinit();
+    var cropped: TestSystemWith(CroppedFrontend) = undefined;
+    cropped.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer cropped.deinit();
+
+    inline for (.{ &full, &cropped }) |system| {
+        for ([_]Controller.Status{ .{ .a = 1 }, select_start, select }) |buttons| system.press(buttons);
+    }
+
+    try std.testing.expectEqualSlices(u8, full.frontend.written_files.items[0].contents, cropped.frontend.written_files.items[0].contents);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(full.frontend.picture[24..201]), std.mem.asBytes(cropped.frontend.picture[24..201]));
+}
+
+test "a failed write shows an error, and the game resumes" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+
+    system.frontend.writes_fail = true;
+    system.press(select);
+    system.hold(.{}, 1);
+    try system.expectLine(27, "Cannot save");
+    try system.expectWrittenFiles(&.{});
+
+    const cycles_before_resume = system.main_loop.nes.total_cpu_cycles;
+    system.press(select_start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expect(system.main_loop.nes.total_cpu_cycles > cycles_before_resume);
+}
+
+test "each kind of unusable save shows its own message, and the game resumes" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    const other = buildRom(0, 1, &tone_and_colors);
+    var system: TestSystem = undefined;
+    system.openMenu(&.{ .{ .name = "1.nes", .contents = &rom }, .{ .name = "2.nes", .contents = &other } });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(select);
+    const save = system.frontend.written_files.items[0].contents;
+    const cycles = system.main_loop.nes.total_cpu_cycles;
+
+    const version_offset = 8;
+    for ([_]struct { usize, []const u8 }{
+        .{ version_offset, "Save of another version" },
+        .{ save.len - 1, "Damaged save" },
+    }) |case| {
+        const offset, const message = case;
+        save[offset] ^= 0x10;
+        system.press(start);
+        system.hold(.{}, 1);
+        try system.expectLine(27, message);
+        save[offset] ^= 0x10;
+    }
+    try system.frontend.writeFile("games/.save/2/1.sav", save);
+    system.press(.{ .down = 1 });
+    system.press(start);
+    system.hold(.{}, 1);
+    try system.expectLine(27, "Save of another game");
+
+    try std.testing.expectEqual(cycles, system.main_loop.nes.total_cpu_cycles);
+    system.press(select_start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+    try std.testing.expect(system.main_loop.nes.total_cpu_cycles > cycles);
+}
+
+test "a save is numbered after the highest number, other files are ignored and a long name is cut off before the number" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    const name = "A name that is longer than thirty characters";
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{.{ .name = name ++ ".nes", .contents = &rom }} },
+        .{ .path = "games/.save/" ++ name, .files = &.{
+            .{ .name = "9.sav" }, .{ .name = "11.sav" }, .{ .name = "2.sav" }, .{ .name = "50.sav.tmp" }, .{ .name = "60.txt" }, .{ .name = "x70.sav" },
+        } },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+
+    system.press(select);
+    system.hold(.{}, 1);
+
+    try system.expectWrittenFiles(&.{"games/.save/" ++ name ++ "/12.sav"});
+    try system.expectLine(27, "Saved A name that is longe #12");
+    system.press(start);
+    try std.testing.expectEqual(.game, system.main_loop.screen);
+}
+
+test "a failure to list the saves does not write a save, which could replace one" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games", .files = &.{.{ .name = "a.nes", .contents = &rom }} },
+        .{ .path = "games/.save/a", .files = null },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+
+    system.press(select);
+    system.hold(.{}, 1);
+
+    try system.expectLine(27, "Cannot save");
+    try system.expectWrittenFiles(&.{});
 }

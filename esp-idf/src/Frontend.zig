@@ -129,6 +129,10 @@ pub fn readFile(_: *Self, path: []const u8, allocator: std.mem.Allocator) anyerr
     return SdCard.readFile(path, allocator);
 }
 
+pub fn writeFile(_: *Self, _: []const u8, _: []const u8) anyerror!void {
+    return error.ReadOnlySdCard;
+}
+
 fn framesPerSecond(frames: u32, elapsed_us: i64) f32 {
     return @as(f32, @floatFromInt(frames)) * std.time.us_per_s / @as(f32, @floatFromInt(elapsed_us));
 }

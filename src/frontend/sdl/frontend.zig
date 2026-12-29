@@ -71,6 +71,16 @@ pub fn readFile(self: *Self, path: []const u8, allocator: std.mem.Allocator) any
     return std.Io.Dir.cwd().readFileAlloc(self.io, path, allocator, max_file_size);
 }
 
+/// Paths are relative to the working directory.
+pub fn writeFile(self: *Self, path: []const u8, contents: []const u8) anyerror!void {
+    var file = try std.Io.Dir.cwd().createFileAtomic(self.io, path, .{ .make_path = true });
+    defer file.deinit(self.io);
+    try file.file.writeStreamingAll(self.io, contents);
+    // Without this, a power loss after `link` could leave an incomplete file at `path`.
+    try file.file.sync(self.io);
+    try file.link(self.io);
+}
+
 pub fn fetchController1(self: *Self) ?nestalgie.Controller.Status {
     const keys = self.keyboard_state;
     return .{
@@ -83,4 +93,41 @@ pub fn fetchController1(self: *Self) ?nestalgie.Controller.Status {
         .select = @intFromBool(keys[c.SDL_SCANCODE_E]),
         .start = @intFromBool(keys[c.SDL_SCANCODE_Q]),
     };
+}
+
+test "a written file and its new parent folders are listed and read back, and nothing else is left" {
+    var folder = std.testing.tmpDir(.{});
+    defer folder.cleanup();
+    var frontend: Self = .{ .io = std.testing.io };
+    const allocator = std.testing.allocator;
+    const saves_path = ".zig-cache/tmp/" ++ folder.sub_path ++ "/.save/a game";
+    var listing: nestalgie.FolderListing = .init(allocator);
+    defer listing.deinit();
+    try std.testing.expectError(error.FileNotFound, frontend.listFolder(saves_path, &listing));
+
+    try frontend.writeFile(saves_path ++ "/1.sav", "contents");
+
+    try frontend.listFolder(saves_path, &listing);
+    try std.testing.expectEqual(1, listing.files.items.len);
+    try std.testing.expectEqualStrings("1.sav", listing.files.items[0]);
+    const contents = try frontend.readFile(saves_path ++ "/1.sav", allocator);
+    defer allocator.free(contents);
+    try std.testing.expectEqualStrings("contents", contents);
+}
+
+test "a write to an existing file fails, keeps it and leaves no other file" {
+    var folder = std.testing.tmpDir(.{ .iterate = true });
+    defer folder.cleanup();
+    var frontend: Self = .{ .io = std.testing.io };
+    const path = ".zig-cache/tmp/" ++ folder.sub_path ++ "/1.sav";
+    try frontend.writeFile(path, "first");
+
+    try std.testing.expectError(error.PathAlreadyExists, frontend.writeFile(path, "second"));
+
+    const contents = try frontend.readFile(path, std.testing.allocator);
+    defer std.testing.allocator.free(contents);
+    try std.testing.expectEqualStrings("first", contents);
+    var entries = folder.dir.iterate();
+    try std.testing.expectEqualStrings("1.sav", (try entries.next(std.testing.io)).?.name);
+    try std.testing.expectEqual(null, try entries.next(std.testing.io));
 }

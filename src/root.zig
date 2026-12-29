@@ -23,6 +23,7 @@ test {
     _ = @import("./ines.zig");
     _ = @import("./nes.zig");
     _ = @import("./save_file.zig");
+    _ = @import("./save_folder.zig");
     _ = @import("./main_loop.zig");
     _ = @import("./apu.zig");
     _ = @import("./audio_output.zig");

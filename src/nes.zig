@@ -253,7 +253,14 @@ pub fn Nes(comptime Frontend: type) type {
             }
         }
 
-        /// A skipped frame writes no pixels. Its audio and CPU-visible state are the same as a drawn frame.
+        /// Runs one frame with no button down. Its picture goes to `screenshot` and not to the frontend.
+        pub fn captureFrame(self: *Self, screenshot: *save_file.Screenshot) void {
+            self.ppu.screenshot = screenshot;
+            defer self.ppu.screenshot = null;
+            self.run_one_frame(.capture, .{});
+        }
+
+        /// A caller uses `captureFrame` instead of `.capture`, which needs a screenshot to write to. A skipped frame writes no pixels. Its audio and CPU-visible state are the same as a drawn frame.
         /// Every `$4016` write of the frame latches `buttons`.
         pub fn run_one_frame(self: *Self, video: FrameVideo, buttons: Controller.Status) void {
             self.controller.controller1 = buttons;
