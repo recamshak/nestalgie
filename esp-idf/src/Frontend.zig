@@ -104,7 +104,6 @@ fn updateSettings(self: *Self, now_us: i64) idf.Error!void {
         .volume_percent => |percent| self.audio.volume.set(percent),
     };
     if (actions.save) |levels| {
-        // Stalls the emulator while the flash is written.
         level_store.save(levels) catch |err| {
             std.log.err("cannot save the brightness and the volume: {t}", .{err});
             return;

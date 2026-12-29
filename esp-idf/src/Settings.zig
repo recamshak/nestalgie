@@ -154,18 +154,19 @@ const TestRun = struct {
     settings: Settings = .init(.{}, .{ .brightness = 1, .volume = 1 }),
     now_us: i64 = 0,
 
-    fn touch(self: *TestRun, position: ?Position) ?Adjustment {
+    /// Checks that no save is requested while the screen is in use.
+    fn touch(self: *TestRun, position: ?Position) !?Adjustment {
         self.now_us += frame_us;
         const actions = self.settings.update(position, self.now_us);
-        std.debug.assert(actions.save == null);
+        try std.testing.expectEqual(null, actions.save);
         return actions.apply;
     }
 
-    /// Returns the level after the last of `positions`.
-    fn drag(self: *TestRun, positions: []const Position) ?Adjustment {
-        _ = self.touch(null);
+    /// Returns the level after the last of `positions`, or null if that position changes none.
+    fn drag(self: *TestRun, positions: []const Position) !?Adjustment {
+        _ = try self.touch(null);
         var adjustment: ?Adjustment = null;
-        for (positions) |position| adjustment = self.touch(position);
+        for (positions) |position| adjustment = try self.touch(position);
         return adjustment;
     }
 
@@ -189,12 +190,12 @@ const center: Position = .{ .x = 0.5, .y = 0.5 };
 
 test "a dragged level is applied at once and saved when it settles, and a failed save waits for the next change" {
     var run: TestRun = .{};
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 70 }, run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } }));
-    try std.testing.expectEqual(Levels{ .brightness_percent = 70, .volume_percent = 50 }, try run.settle());
+    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, try run.drag(&.{ center, .{ .x = 0.5, .y = 0.4 } }));
+    try std.testing.expectEqual(Levels{ .brightness_percent = 50, .volume_percent = 60 }, try run.settle());
     // The save fails, so `markSaved` is not called.
     try run.expectNoSaveForTenSeconds();
 
-    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, run.drag(&.{ center, .{ .x = 0.5, .y = 0.4 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 70 }, try run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } }));
     const levels: Levels = .{ .brightness_percent = 70, .volume_percent = 60 };
     try std.testing.expectEqual(levels, try run.settle());
     run.settings.markSaved(levels);
@@ -204,9 +205,9 @@ test "a dragged level is applied at once and saved when it settles, and a failed
 test "a drag that returns to the levels of a failed save causes another save" {
     var run: TestRun = .{};
     const levels: Levels = .{ .brightness_percent = 70 };
-    _ = run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } });
+    _ = try run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } });
     try std.testing.expectEqual(levels, try run.settle());
-    _ = run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 }, center });
+    _ = try run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 }, center });
     try std.testing.expectEqual(levels, try run.settle());
 }
 
@@ -214,8 +215,8 @@ test "a drag longer than the settle time is saved once, two seconds after its la
     var run: TestRun = .{};
     const frames = 200;
     comptime std.debug.assert(frames * TestRun.frame_us > settle_time_us);
-    _ = run.touch(.{ .x = 0, .y = 0.5 });
-    for (0..frames) |frame| _ = run.touch(.{ .x = if (frame % 2 == 0) 0.1 else 0.2, .y = 0.5 });
+    _ = try run.touch(.{ .x = 0, .y = 0.5 });
+    for (0..frames) |frame| _ = try run.touch(.{ .x = if (frame % 2 == 0) 0.1 else 0.2, .y = 0.5 });
     const levels = try run.settle() orelse return error.NoSave;
     run.settings.markSaved(levels);
     try run.expectNoSaveForTenSeconds();
@@ -223,75 +224,75 @@ test "a drag longer than the settle time is saved once, two seconds after its la
 
 test "a drag that returns to the stored levels causes no save" {
     var run: TestRun = .{};
-    _ = run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 }, center });
+    _ = try run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 }, center });
     try run.expectNoSaveForTenSeconds();
 }
 
 test "returning to the initial levels after a save causes another save" {
     var run: TestRun = .{};
-    _ = run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } });
+    _ = try run.drag(&.{ center, .{ .x = 0.7, .y = 0.5 } });
     run.settings.markSaved(try run.settle() orelse return error.NoSave);
-    _ = run.drag(&.{ center, .{ .x = 0.3, .y = 0.5 } });
+    _ = try run.drag(&.{ center, .{ .x = 0.3, .y = 0.5 } });
     try std.testing.expectEqual(Levels{}, try run.settle());
 }
 
 test "dragging up raises the volume and dragging down lowers it to silence" {
     var run: TestRun = .{};
-    try std.testing.expectEqual(Adjustment{ .volume_percent = 80 }, run.drag(&.{ .{ .x = 0.5, .y = 0.9 }, .{ .x = 0.5, .y = 0.6 } }));
-    try std.testing.expectEqual(Adjustment{ .volume_percent = 0 }, run.drag(&.{ .{ .x = 0.5, .y = 0.1 }, .{ .x = 0.5, .y = 0.95 } }));
+    try std.testing.expectEqual(Adjustment{ .volume_percent = 80 }, try run.drag(&.{ .{ .x = 0.5, .y = 0.9 }, .{ .x = 0.5, .y = 0.6 } }));
+    try std.testing.expectEqual(Adjustment{ .volume_percent = 0 }, try run.drag(&.{ .{ .x = 0.5, .y = 0.1 }, .{ .x = 0.5, .y = 0.95 } }));
 }
 
 test "dragging right raises the brightness and dragging left lowers it" {
     var run: TestRun = .{};
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 80 }, run.drag(&.{ .{ .x = 0.1, .y = 0.5 }, .{ .x = 0.4, .y = 0.5 } }));
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 20 }, run.drag(&.{ .{ .x = 0.7, .y = 0.5 }, .{ .x = 0.1, .y = 0.5 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 80 }, try run.drag(&.{ .{ .x = 0.1, .y = 0.5 }, .{ .x = 0.4, .y = 0.5 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 20 }, try run.drag(&.{ .{ .x = 0.7, .y = 0.5 }, .{ .x = 0.1, .y = 0.5 } }));
 }
 
 test "a drag that turns to the other axis keeps changing the same setting" {
     var run: TestRun = .{};
-    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, run.drag(&.{ center, .{ .x = 0.5, .y = 0.4 }, .{ .x = 0.9, .y = 0.4 } }));
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 60 }, run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 }, .{ .x = 0.6, .y = 0.1 } }));
+    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, try run.drag(&.{ center, .{ .x = 0.52, .y = 0.4 }, .{ .x = 0.9, .y = 0.4 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 60 }, try run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 }, .{ .x = 0.6, .y = 0.1 } }));
 }
 
 test "each setting has its own sensitivity" {
     var run: TestRun = .{ .settings = .init(.{}, .{ .brightness = 2, .volume = 0.5 }) };
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 70 }, run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 } }));
-    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, run.drag(&.{ center, .{ .x = 0.5, .y = 0.3 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 70 }, try run.drag(&.{ center, .{ .x = 0.6, .y = 0.5 } }));
+    try std.testing.expectEqual(Adjustment{ .volume_percent = 60 }, try run.drag(&.{ center, .{ .x = 0.5, .y = 0.3 } }));
 }
 
 test "a tap with jitter below the lock distance changes nothing" {
     var run: TestRun = .{};
-    _ = run.touch(center);
+    _ = try run.touch(center);
     for ([_]f32{ 0.54, 0.46, 0.54, 0.5 }) |coordinate| {
-        try std.testing.expectEqual(null, run.touch(.{ .x = coordinate, .y = 1 - coordinate }));
+        try std.testing.expectEqual(null, try run.touch(.{ .x = coordinate, .y = 1 - coordinate }));
     }
     try run.expectNoSaveForTenSeconds();
 }
 
 test "slow movement counts from the landing point once it adds up to the lock distance" {
     var run: TestRun = .{};
-    try std.testing.expectEqual(null, run.drag(&.{ center, .{ .x = 0.53, .y = 0.5 } }));
-    try std.testing.expectEqual(Adjustment{ .brightness_percent = 56 }, run.touch(.{ .x = 0.56, .y = 0.5 }));
+    try std.testing.expectEqual(null, try run.drag(&.{ center, .{ .x = 0.53, .y = 0.5 } }));
+    try std.testing.expectEqual(Adjustment{ .brightness_percent = 56 }, try run.touch(.{ .x = 0.56, .y = 0.5 }));
 }
 
 test "steps below a percent add up" {
     var run: TestRun = .{};
-    var adjustment = run.drag(&.{ .{ .x = 0, .y = 0.5 }, .{ .x = 0.1, .y = 0.5 } });
+    var adjustment = try run.drag(&.{ .{ .x = 0, .y = 0.5 }, .{ .x = 0.1, .y = 0.5 } });
     for (1..101) |step| {
-        adjustment = run.touch(.{ .x = 0.1 + @as(f32, @floatFromInt(step)) / 1000, .y = 0.5 });
+        adjustment = try run.touch(.{ .x = 0.1 + @as(f32, @floatFromInt(step)) / 1000, .y = 0.5 });
     }
     try std.testing.expectEqual(Adjustment{ .brightness_percent = 70 }, adjustment);
 }
 
 test "a level clamps at both ends and leaves them as soon as the direction reverses" {
     var run: TestRun = .{};
-    _ = run.touch(.{ .x = 0, .y = 0.5 });
+    _ = try run.touch(.{ .x = 0, .y = 0.5 });
     for ([_]struct { x: f32, percent: u8 }{
         .{ .x = 0.9, .percent = 100 },
         .{ .x = 0.8, .percent = 90 },
         .{ .x = -0.3, .percent = 0 },
         .{ .x = -0.2, .percent = 10 },
     }) |step| {
-        try std.testing.expectEqual(Adjustment{ .brightness_percent = step.percent }, run.touch(.{ .x = step.x, .y = 0.5 }));
+        try std.testing.expectEqual(Adjustment{ .brightness_percent = step.percent }, try run.touch(.{ .x = step.x, .y = 0.5 }));
     }
 }
