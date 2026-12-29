@@ -1,18 +1,78 @@
 const std = @import("std");
-const builtin = @import("builtin");
 
 pub const StatusFlags = packed struct(u8) {
     carry: u1 = 0,
     zero: u1 = 0,
     interrupt_disable: u1 = 0,
     decimal: u1 = 0,
+    /// Only exists in the copy that PHP and BRK push.
     b: u1 = 0,
     _pad: u1 = 1,
     overflow: u1 = 0,
     negative: u1 = 0,
 };
 
+const Flag = enum { carry, zero, interrupt_disable, decimal, overflow, negative };
+
+/// The status register in a form that lets an instruction store the flags it changes without computing single bits and
+/// without loading the other flags.
+pub const Status = struct {
+    /// 0 or 1.
+    carry: u8 = 0,
+    /// The zero flag is set while this is 0.
+    zero_source: u8 = 1,
+    /// Bit 7 is the negative flag.
+    negative_source: u8 = 0,
+    /// Bit 7 is the overflow flag.
+    overflow_source: u8 = 0,
+    /// 0 or 1.
+    interrupt_disable: u8 = 0,
+    /// 0 or 1.
+    decimal: u8 = 0,
+
+    pub fn pack(self: Status) StatusFlags {
+        return .{
+            .carry = @intFromBool(self.isSet(.carry)),
+            .zero = @intFromBool(self.isSet(.zero)),
+            .interrupt_disable = @intFromBool(self.isSet(.interrupt_disable)),
+            .decimal = @intFromBool(self.isSet(.decimal)),
+            .overflow = @intFromBool(self.isSet(.overflow)),
+            .negative = @intFromBool(self.isSet(.negative)),
+        };
+    }
+
+    pub fn unpack(flags: StatusFlags) Status {
+        var self: Status = .{};
+        inline for (comptime std.enums.values(Flag)) |flag| self.set(flag, @field(flags, @tagName(flag)));
+        return self;
+    }
+
+    inline fn isSet(self: *const Status, comptime flag: Flag) bool {
+        return switch (flag) {
+            .zero => self.zero_source == 0,
+            .negative => self.negative_source & 0x80 != 0,
+            .overflow => self.overflow_source & 0x80 != 0,
+            .carry, .interrupt_disable, .decimal => @field(self, @tagName(flag)) != 0,
+        };
+    }
+
+    inline fn set(self: *Status, comptime flag: Flag, value: u1) void {
+        switch (flag) {
+            .zero => self.zero_source = ~value,
+            .negative => self.negative_source = @as(u8, value) << 7,
+            .overflow => self.overflow_source = @as(u8, value) << 7,
+            .carry, .interrupt_disable, .decimal => @field(self, @tagName(flag)) = value,
+        }
+    }
+
+    inline fn setZeroAndNegative(self: *Status, result: u8) void {
+        self.zero_source = result;
+        self.negative_source = result;
+    }
+};
+
 pub const absolute_jmp_cycles = 3;
+pub const max_instruction_length = 3;
 
 /// Stands in for a `bool` in memory that is read for every CPU instruction. Zig 0.17 truncates a loaded `bool` to
 /// `i1`, which LLVM compiles to a redundant mask on Xtensa. The 32-bit tag needs no mask, and
@@ -27,35 +87,88 @@ pub const HotFlag = enum(u32) {
     }
 };
 
-/// Covers a whole byte, so that the check before every instruction needs no mask, for the same reason as `HotFlag`.
-const InterruptRequests = packed struct(u8) {
+/// Covers 32 bits, so that the check before every instruction needs no mask, for the same reason as `HotFlag`.
+const InterruptRequests = packed struct(u32) {
     /// The APU and the mapper hold the shared IRQ line. The CPU sees an IRQ while any of them does.
     apu_irq: u1 = 0,
     mapper_irq: u1 = 0,
     /// Set by a rising edge of the NMI line and held until the CPU enters the NMI handler.
-    /// It has the bit position of `StatusFlags.interrupt_disable`, so that `hasPendingInterrupt` tests both with the
-    /// same mask register on Xtensa.
     nmi: u1 = 0,
-    _pad: u5 = 0,
+    _pad: u29 = 0,
 
     inline fn any(self: InterruptRequests) bool {
-        return @as(u8, @bitCast(self)) != 0;
+        return @as(u32, @bitCast(self)) != 0;
     }
 };
 
+fn joinBytes(lo: u8, hi: u8) u16 {
+    return @as(u16, hi) << 8 | lo;
+}
+
+/// Leaves out the bus reads whose value the hardware discards. A game that relies on the side effect of such a read of a
+/// register, for example the `$2007` read of an indexed access that crosses a page, does not run correctly.
+///
+/// `Bus` provides `read_u8`, `write_u8` and `instructionAt`.
 pub fn Nes6502(comptime Bus: type) type {
     return struct {
         const Self = @This();
-        const OpFn = fn (self: *Self, comptime op_code: u8) u8;
-        const Operation = struct {
-            *const OpFn,
-            ?*const fn (self: *Self) Operand,
-            u8,
+        const Register = enum { a, x, y, s };
+        const AddressingMode = enum {
+            implied,
+            accumulator,
+            immediate,
+            relative,
+            zero_page,
+            zero_page_x,
+            zero_page_y,
+            absolute,
+            absolute_x,
+            absolute_y,
+            indirect,
+            indirect_x,
+            indirect_y,
+
+            fn instructionLength(comptime mode: AddressingMode) u8 {
+                return switch (mode) {
+                    .implied, .accumulator => 1,
+                    .immediate, .relative, .zero_page, .zero_page_x, .zero_page_y, .indirect_x, .indirect_y => 2,
+                    .absolute, .absolute_x, .absolute_y, .indirect => 3,
+                };
+            }
         };
-        const Operand = struct {
-            value: u8,
-            address: ?u16 = null,
-            page_crossed: bool = false,
+        /// The bytes of the current instruction. An operand is only valid if the addressing mode has it.
+        const Instruction = struct {
+            bytes: [*]const u8,
+
+            inline fn opCode(self: Instruction) u8 {
+                return self.bytes[0];
+            }
+            inline fn operand_u8(self: Instruction) u8 {
+                return self.bytes[1];
+            }
+            inline fn operand_u16(self: Instruction) u16 {
+                return joinBytes(self.bytes[1], self.bytes[2]);
+            }
+        };
+        /// The handlers are pointers because the Espressif Zig fork rejects function bodies in a table entry.
+        const Operation = union(enum) {
+            read: *const fn (self: *Self, value: u8) void,
+            /// Returns the value that replaces the operand in memory or in the accumulator.
+            modify: *const fn (self: *Self, value: u8) u8,
+            store: Register,
+            branch: struct { flag: Flag, taken_when: bool },
+            jump: *const fn (self: *Self, instruction: Instruction) void,
+            control: *const fn (self: *Self) void,
+            nop,
+            stop,
+            not_supported,
+        };
+        /// The cycles exclude those of a crossed page and of a taken branch.
+        const OpTableEntry = struct { Operation, AddressingMode, u8 };
+        const EffectiveAddress = struct {
+            address: u16,
+            /// 1 if adding the index carried into the high byte, which costs a read one cycle.
+            page_crossings: u32 = 0,
         };
 
         bus: *Bus,
@@ -64,7 +177,7 @@ pub fn Nes6502(comptime Bus: type) type {
         x: u8 = 0,
         y: u8 = 0,
         s: u8 = 0xFD,
-        status: StatusFlags = StatusFlags{},
+        status: Status = .{},
 
         nmi: u1 = 0,
         interrupt_requests: InterruptRequests = .{},
@@ -89,299 +202,299 @@ pub fn Nes6502(comptime Bus: type) type {
 
         inline fn hasPendingInterrupt(self: *const Self) bool {
             const requests = self.interrupt_requests;
-            return requests.any() and (requests.nmi == 1 or self.status.interrupt_disable == 0);
+            return requests.any() and (requests.nmi == 1 or !self.status.isSet(.interrupt_disable));
         }
 
-        pub const stp = Operation{ op_stp, null, 0 };
-        pub const not_supported = Operation{ op_not_supported, null, 0 };
+        const stp: OpTableEntry = .{ .stop, .implied, 0 };
+        const not_supported: OpTableEntry = .{ .not_supported, .implied, 0 };
 
-        pub const op_table: [256]Operation = [_]Operation{
+        pub const op_table = [256]OpTableEntry{
             // 0x00
-            Operation{ op_brk, null, 7 },
-            Operation{ op_ora, @"(indirect,x) mode", 6 },
+            .{ op_brk, .implied, 7 },
+            .{ op_ora, .indirect_x, 6 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page mode", 3 },
-            Operation{ op_ora, @"zero page mode", 3 },
-            Operation{ op_asl, @"zero page mode", 5 },
+            .{ op_nop, .zero_page, 3 },
+            .{ op_ora, .zero_page, 3 },
+            .{ op_asl, .zero_page, 5 },
             not_supported,
-            Operation{ op_php, null, 3 },
-            Operation{ op_ora, @"#immediate mode", 2 },
-            Operation{ op_asl, @"accumulator mode", 2 },
+            .{ op_php, .implied, 3 },
+            .{ op_ora, .immediate, 2 },
+            .{ op_asl, .accumulator, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute mode", 4 },
-            Operation{ op_ora, @"absolute mode", 4 },
-            Operation{ op_asl, @"absolute mode", 6 },
+            .{ op_nop, .absolute, 4 },
+            .{ op_ora, .absolute, 4 },
+            .{ op_asl, .absolute, 6 },
             not_supported,
 
             // 0x10
-            Operation{ op_bpl, null, 0 },
-            Operation{ op_ora, @"(indirect),y mode", 5 },
+            .{ op_bpl, .relative, 2 },
+            .{ op_ora, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_ora, @"zero page,x mode", 4 },
-            Operation{ op_asl, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_ora, .zero_page_x, 4 },
+            .{ op_asl, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_clc, null, 2 },
-            Operation{ op_ora, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_clc, .implied, 2 },
+            .{ op_ora, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_ora, @"absolute,x mode", 4 },
-            Operation{ op_asl, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_ora, .absolute_x, 4 },
+            .{ op_asl, .absolute_x, 7 },
             not_supported,
 
             // 0x20
-            Operation{ op_jsr, @"absolute mode", 6 },
-            Operation{ op_and, @"(indirect,x) mode", 6 },
+            .{ op_jsr, .absolute, 6 },
+            .{ op_and, .indirect_x, 6 },
             stp,
             not_supported,
-            Operation{ op_bit, @"zero page mode", 3 },
-            Operation{ op_and, @"zero page mode", 3 },
-            Operation{ op_rol, @"zero page mode", 5 },
+            .{ op_bit, .zero_page, 3 },
+            .{ op_and, .zero_page, 3 },
+            .{ op_rol, .zero_page, 5 },
             not_supported,
-            Operation{ op_plp, null, 4 },
-            Operation{ op_and, @"#immediate mode", 2 },
-            Operation{ op_rol, @"accumulator mode", 2 },
+            .{ op_plp, .implied, 4 },
+            .{ op_and, .immediate, 2 },
+            .{ op_rol, .accumulator, 2 },
             not_supported,
-            Operation{ op_bit, @"absolute mode", 4 },
-            Operation{ op_and, @"absolute mode", 4 },
-            Operation{ op_rol, @"absolute mode", 6 },
+            .{ op_bit, .absolute, 4 },
+            .{ op_and, .absolute, 4 },
+            .{ op_rol, .absolute, 6 },
             not_supported,
 
             // 0x30
-            Operation{ op_bmi, null, 0 },
-            Operation{ op_and, @"(indirect),y mode", 5 },
+            .{ op_bmi, .relative, 2 },
+            .{ op_and, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_and, @"zero page,x mode", 4 },
-            Operation{ op_rol, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_and, .zero_page_x, 4 },
+            .{ op_rol, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_sec, null, 2 },
-            Operation{ op_and, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_sec, .implied, 2 },
+            .{ op_and, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_and, @"absolute,x mode", 4 },
-            Operation{ op_rol, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_and, .absolute_x, 4 },
+            .{ op_rol, .absolute_x, 7 },
             not_supported,
 
             // 0x40
-            Operation{ op_rti, null, 6 },
-            Operation{ op_eor, @"(indirect,x) mode", 6 },
+            .{ op_rti, .implied, 6 },
+            .{ op_eor, .indirect_x, 6 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page mode", 3 },
-            Operation{ op_eor, @"zero page mode", 3 },
-            Operation{ op_lsr, @"zero page mode", 5 },
+            .{ op_nop, .zero_page, 3 },
+            .{ op_eor, .zero_page, 3 },
+            .{ op_lsr, .zero_page, 5 },
             not_supported,
-            Operation{ op_pha, null, 3 },
-            Operation{ op_eor, @"#immediate mode", 2 },
-            Operation{ op_lsr, @"accumulator mode", 2 },
+            .{ op_pha, .implied, 3 },
+            .{ op_eor, .immediate, 2 },
+            .{ op_lsr, .accumulator, 2 },
             not_supported,
-            Operation{ op_jmp, null, absolute_jmp_cycles },
-            Operation{ op_eor, @"absolute mode", 4 },
-            Operation{ op_lsr, @"absolute mode", 6 },
+            .{ op_jmp, .absolute, absolute_jmp_cycles },
+            .{ op_eor, .absolute, 4 },
+            .{ op_lsr, .absolute, 6 },
             not_supported,
 
             // 0x50
-            Operation{ op_bvc, null, 0 },
-            Operation{ op_eor, @"(indirect),y mode", 5 },
+            .{ op_bvc, .relative, 2 },
+            .{ op_eor, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_eor, @"zero page,x mode", 4 },
-            Operation{ op_lsr, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_eor, .zero_page_x, 4 },
+            .{ op_lsr, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_cli, null, 2 },
-            Operation{ op_eor, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_cli, .implied, 2 },
+            .{ op_eor, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_eor, @"absolute,x mode", 4 },
-            Operation{ op_lsr, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_eor, .absolute_x, 4 },
+            .{ op_lsr, .absolute_x, 7 },
             not_supported,
 
             // 0x60
-            Operation{ op_rts, null, 6 },
-            Operation{ op_adc, @"(indirect,x) mode", 6 },
+            .{ op_rts, .implied, 6 },
+            .{ op_adc, .indirect_x, 6 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page mode", 3 },
-            Operation{ op_adc, @"zero page mode", 3 },
-            Operation{ op_ror, @"zero page mode", 5 },
+            .{ op_nop, .zero_page, 3 },
+            .{ op_adc, .zero_page, 3 },
+            .{ op_ror, .zero_page, 5 },
             not_supported,
-            Operation{ op_pla, null, 4 },
-            Operation{ op_adc, @"#immediate mode", 2 },
-            Operation{ op_ror, @"accumulator mode", 2 },
+            .{ op_pla, .implied, 4 },
+            .{ op_adc, .immediate, 2 },
+            .{ op_ror, .accumulator, 2 },
             not_supported,
-            Operation{ op_jmp_indirect, null, 5 },
-            Operation{ op_adc, @"absolute mode", 4 },
-            Operation{ op_ror, @"absolute mode", 6 },
+            .{ op_jmp_indirect, .indirect, 5 },
+            .{ op_adc, .absolute, 4 },
+            .{ op_ror, .absolute, 6 },
             not_supported,
 
             // 0x70
-            Operation{ op_bvs, null, 0 },
-            Operation{ op_adc, @"(indirect),y mode", 5 },
+            .{ op_bvs, .relative, 2 },
+            .{ op_adc, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_adc, @"zero page,x mode", 4 },
-            Operation{ op_ror, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_adc, .zero_page_x, 4 },
+            .{ op_ror, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_sei, null, 2 },
-            Operation{ op_adc, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_sei, .implied, 2 },
+            .{ op_adc, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_adc, @"absolute,x mode", 4 },
-            Operation{ op_ror, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_adc, .absolute_x, 4 },
+            .{ op_ror, .absolute_x, 7 },
             not_supported,
 
             // 0x80
-            Operation{ op_nop, @"#immediate mode", 2 },
-            Operation{ op_sta, @"(indirect,x) mode: write", 6 },
-            Operation{ op_nop, @"#immediate mode", 2 },
+            .{ op_nop, .immediate, 2 },
+            .{ op_sta, .indirect_x, 6 },
+            .{ op_nop, .immediate, 2 },
             not_supported,
-            Operation{ op_sty, @"zero page mode: write", 3 },
-            Operation{ op_sta, @"zero page mode: write", 3 },
-            Operation{ op_stx, @"zero page mode: write", 3 },
+            .{ op_sty, .zero_page, 3 },
+            .{ op_sta, .zero_page, 3 },
+            .{ op_stx, .zero_page, 3 },
             not_supported,
-            Operation{ op_dey, null, 2 },
-            Operation{ op_nop, @"#immediate mode", 2 },
-            Operation{ op_txa, null, 2 },
+            .{ op_dey, .implied, 2 },
+            .{ op_nop, .immediate, 2 },
+            .{ op_txa, .implied, 2 },
             not_supported,
-            Operation{ op_sty, @"absolute mode: write", 4 },
-            Operation{ op_sta, @"absolute mode: write", 4 },
-            Operation{ op_stx, @"absolute mode: write", 4 },
+            .{ op_sty, .absolute, 4 },
+            .{ op_sta, .absolute, 4 },
+            .{ op_stx, .absolute, 4 },
             not_supported,
 
             // 0x90
-            Operation{ op_bcc, null, 0 },
-            Operation{ op_sta, @"(indirect),y mode: write", 6 },
+            .{ op_bcc, .relative, 2 },
+            .{ op_sta, .indirect_y, 6 },
             stp,
             not_supported,
-            Operation{ op_sty, @"zero page,x mode: write", 4 },
-            Operation{ op_sta, @"zero page,x mode: write", 4 },
-            Operation{ op_stx, @"zero page,y mode: write", 4 },
+            .{ op_sty, .zero_page_x, 4 },
+            .{ op_sta, .zero_page_x, 4 },
+            .{ op_stx, .zero_page_y, 4 },
             not_supported,
-            Operation{ op_tya, null, 2 },
-            Operation{ op_sta, @"absolute,y mode: write", 5 },
-            Operation{ op_txs, null, 2 },
+            .{ op_tya, .implied, 2 },
+            .{ op_sta, .absolute_y, 5 },
+            .{ op_txs, .implied, 2 },
             not_supported,
             not_supported,
-            Operation{ op_sta, @"absolute,x mode: write", 5 },
+            .{ op_sta, .absolute_x, 5 },
             not_supported,
             not_supported,
 
             // 0xA0
-            Operation{ op_ldy, @"#immediate mode", 2 },
-            Operation{ op_lda, @"(indirect,x) mode", 6 },
-            Operation{ op_ldx, @"#immediate mode", 2 },
+            .{ op_ldy, .immediate, 2 },
+            .{ op_lda, .indirect_x, 6 },
+            .{ op_ldx, .immediate, 2 },
             not_supported,
-            Operation{ op_ldy, @"zero page mode", 3 },
-            Operation{ op_lda, @"zero page mode", 3 },
-            Operation{ op_ldx, @"zero page mode", 3 },
+            .{ op_ldy, .zero_page, 3 },
+            .{ op_lda, .zero_page, 3 },
+            .{ op_ldx, .zero_page, 3 },
             not_supported,
-            Operation{ op_tay, null, 2 },
-            Operation{ op_lda, @"#immediate mode", 2 },
-            Operation{ op_tax, null, 2 },
+            .{ op_tay, .implied, 2 },
+            .{ op_lda, .immediate, 2 },
+            .{ op_tax, .implied, 2 },
             not_supported,
-            Operation{ op_ldy, @"absolute mode", 4 },
-            Operation{ op_lda, @"absolute mode", 4 },
-            Operation{ op_ldx, @"absolute mode", 4 },
+            .{ op_ldy, .absolute, 4 },
+            .{ op_lda, .absolute, 4 },
+            .{ op_ldx, .absolute, 4 },
             not_supported,
 
             // 0xB0
-            Operation{ op_bcs, null, 0 },
-            Operation{ op_lda, @"(indirect),y mode", 5 },
+            .{ op_bcs, .relative, 2 },
+            .{ op_lda, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_ldy, @"zero page,x mode", 4 },
-            Operation{ op_lda, @"zero page,x mode", 4 },
-            Operation{ op_ldx, @"zero page,y mode", 4 },
+            .{ op_ldy, .zero_page_x, 4 },
+            .{ op_lda, .zero_page_x, 4 },
+            .{ op_ldx, .zero_page_y, 4 },
             not_supported,
-            Operation{ op_clv, null, 2 },
-            Operation{ op_lda, @"absolute,y mode", 4 },
-            Operation{ op_tsx, null, 2 },
+            .{ op_clv, .implied, 2 },
+            .{ op_lda, .absolute_y, 4 },
+            .{ op_tsx, .implied, 2 },
             not_supported,
-            Operation{ op_ldy, @"absolute,x mode", 4 },
-            Operation{ op_lda, @"absolute,x mode", 4 },
-            Operation{ op_ldx, @"absolute,y mode", 4 },
+            .{ op_ldy, .absolute_x, 4 },
+            .{ op_lda, .absolute_x, 4 },
+            .{ op_ldx, .absolute_y, 4 },
             not_supported,
 
             // 0xC0
-            Operation{ op_cpy, @"#immediate mode", 2 },
-            Operation{ op_cmp, @"(indirect,x) mode", 6 },
-            Operation{ op_nop, @"#immediate mode", 2 },
+            .{ op_cpy, .immediate, 2 },
+            .{ op_cmp, .indirect_x, 6 },
+            .{ op_nop, .immediate, 2 },
             not_supported,
-            Operation{ op_cpy, @"zero page mode", 3 },
-            Operation{ op_cmp, @"zero page mode", 3 },
-            Operation{ op_dec, @"zero page mode", 5 },
+            .{ op_cpy, .zero_page, 3 },
+            .{ op_cmp, .zero_page, 3 },
+            .{ op_dec, .zero_page, 5 },
             not_supported,
-            Operation{ op_iny, null, 2 },
-            Operation{ op_cmp, @"#immediate mode", 2 },
-            Operation{ op_dex, null, 2 },
+            .{ op_iny, .implied, 2 },
+            .{ op_cmp, .immediate, 2 },
+            .{ op_dex, .implied, 2 },
             not_supported,
-            Operation{ op_cpy, @"absolute mode", 4 },
-            Operation{ op_cmp, @"absolute mode", 4 },
-            Operation{ op_dec, @"absolute mode", 6 },
+            .{ op_cpy, .absolute, 4 },
+            .{ op_cmp, .absolute, 4 },
+            .{ op_dec, .absolute, 6 },
             not_supported,
 
             // 0xD0
-            Operation{ op_bne, null, 0 },
-            Operation{ op_cmp, @"(indirect),y mode", 5 },
+            .{ op_bne, .relative, 2 },
+            .{ op_cmp, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_cmp, @"zero page,x mode", 4 },
-            Operation{ op_dec, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_cmp, .zero_page_x, 4 },
+            .{ op_dec, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_cld, null, 2 },
-            Operation{ op_cmp, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_cld, .implied, 2 },
+            .{ op_cmp, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_cmp, @"absolute,x mode", 4 },
-            Operation{ op_dec, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_cmp, .absolute_x, 4 },
+            .{ op_dec, .absolute_x, 7 },
             not_supported,
 
             // 0xE0
-            Operation{ op_cpx, @"#immediate mode", 2 },
-            Operation{ op_sbc, @"(indirect,x) mode", 6 },
-            Operation{ op_nop, @"#immediate mode", 2 },
+            .{ op_cpx, .immediate, 2 },
+            .{ op_sbc, .indirect_x, 6 },
+            .{ op_nop, .immediate, 2 },
             not_supported,
-            Operation{ op_cpx, @"zero page mode", 3 },
-            Operation{ op_sbc, @"zero page mode", 3 },
-            Operation{ op_inc, @"zero page mode", 5 },
+            .{ op_cpx, .zero_page, 3 },
+            .{ op_sbc, .zero_page, 3 },
+            .{ op_inc, .zero_page, 5 },
             not_supported,
-            Operation{ op_inx, null, 2 },
-            Operation{ op_sbc, @"#immediate mode", 2 },
-            Operation{ op_nop, null, 2 },
+            .{ op_inx, .implied, 2 },
+            .{ op_sbc, .immediate, 2 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_cpx, @"absolute mode", 4 },
-            Operation{ op_sbc, @"absolute mode", 4 },
-            Operation{ op_inc, @"absolute mode", 6 },
+            .{ op_cpx, .absolute, 4 },
+            .{ op_sbc, .absolute, 4 },
+            .{ op_inc, .absolute, 6 },
             not_supported,
 
             // 0xF0
-            Operation{ op_beq, null, 0 },
-            Operation{ op_sbc, @"(indirect),y mode", 5 },
+            .{ op_beq, .relative, 2 },
+            .{ op_sbc, .indirect_y, 5 },
             stp,
             not_supported,
-            Operation{ op_nop, @"zero page,x mode", 4 },
-            Operation{ op_sbc, @"zero page,x mode", 4 },
-            Operation{ op_inc, @"zero page,x mode", 6 },
+            .{ op_nop, .zero_page_x, 4 },
+            .{ op_sbc, .zero_page_x, 4 },
+            .{ op_inc, .zero_page_x, 6 },
             not_supported,
-            Operation{ op_sed, null, 2 },
-            Operation{ op_sbc, @"absolute,y mode", 4 },
-            Operation{ op_nop, null, 2 },
+            .{ op_sed, .implied, 2 },
+            .{ op_sbc, .absolute_y, 4 },
+            .{ op_nop, .implied, 2 },
             not_supported,
-            Operation{ op_nop, @"absolute,x mode", 4 },
-            Operation{ op_sbc, @"absolute,x mode", 4 },
-            Operation{ op_inc, @"absolute,x mode", 7 },
+            .{ op_nop, .absolute_x, 4 },
+            .{ op_sbc, .absolute_x, 4 },
+            .{ op_inc, .absolute_x, 7 },
             not_supported,
         };
 
@@ -396,558 +509,371 @@ pub fn Nes6502(comptime Bus: type) type {
         inline fn read_u16(self: *Self, address: u16) u16 {
             const lo = self.read_u8(address);
             const hi = self.read_u8(address +% 1);
-            return (@as(u16, hi) << 8) | lo;
+            return joinBytes(lo, hi);
         }
 
-        inline fn dummy_read_at_pc(self: *Self) void {
-            _ = self.bus.readCode(self.pc);
-        }
-
-        inline fn read_next_u8(self: *Self) u8 {
-            defer self.pc +%= 1;
-            return self.bus.readCode(self.pc);
-        }
-
-        inline fn read_next_u16(self: *Self) u16 {
-            const lo = self.read_next_u8();
-            const hi = self.read_next_u8();
-            return (@as(u16, hi) << 8) | lo;
-        }
-
-        pub fn execute_next_op(self: *Self) u8 {
+        /// Executes one instruction or enters an interrupt handler, and returns the CPU cycles taken.
+        pub inline fn execute_next_op(self: *Self) u32 {
+            @setEvalBranchQuota(10_000);
             if (self.hasPendingInterrupt()) return self.enterInterrupt();
-            const op_code = self.read_next_u8();
-            //std.log.debug("execute op {X:02} @{X:04}", .{ op_code, self.pc -% 1 });
-            switch (op_code) {
-                inline else => |code| return @call(.always_inline, op_table[code].@"0", .{ self, code }),
+            const instruction_address = self.pc;
+            const instruction: Instruction = .{ .bytes = self.bus.instructionAt(instruction_address) };
+            switch (instruction.opCode()) {
+                inline else => |op_code| {
+                    const operation, const mode, const cycles = comptime op_table[op_code];
+                    if (operation == .not_supported) panicNotSupported(op_code);
+                    self.pc = instruction_address +% comptime mode.instructionLength();
+                    return cycles + @call(.always_inline, execute, .{ self, operation, mode, instruction });
+                },
             }
         }
 
+        noinline fn panicNotSupported(op_code: u8) noreturn {
+            std.debug.panic("Operation not supported: 0x{X:02}", .{op_code});
+        }
+
+        /// `pc` is the address of the next instruction. Returns the cycles taken in addition to those of `op_table`.
+        fn execute(self: *Self, comptime operation: Operation, comptime mode: AddressingMode, instruction: Instruction) u32 {
+            switch (operation) {
+                .read => |apply| {
+                    if (mode == .immediate) {
+                        apply(self, instruction.operand_u8());
+                        return 0;
+                    }
+                    const operand = self.effectiveAddress(mode, instruction);
+                    apply(self, self.read_u8(operand.address));
+                    return operand.page_crossings;
+                },
+                .modify => |apply| {
+                    if (mode == .accumulator) {
+                        self.a = apply(self, self.a);
+                        return 0;
+                    }
+                    const address = self.effectiveAddress(mode, instruction).address;
+                    const value = self.read_u8(address);
+                    self.write_u8(address, value);
+                    self.write_u8(address, apply(self, value));
+                    return 0;
+                },
+                .store => |register| {
+                    self.write_u8(self.effectiveAddress(mode, instruction).address, @field(self, @tagName(register)));
+                    return 0;
+                },
+                .branch => |condition| {
+                    const offset: i8 = @bitCast(instruction.operand_u8());
+                    if (self.status.isSet(condition.flag) != condition.taken_when) return 0;
+                    const next_pc = self.pc;
+                    self.pc = next_pc +% @as(u16, @bitCast(@as(i16, offset)));
+                    return if (isSamePage(next_pc, self.pc)) 1 else 2;
+                },
+                .jump => |apply| {
+                    apply(self, instruction);
+                    return 0;
+                },
+                .control => |apply| {
+                    apply(self);
+                    return 0;
+                },
+                .nop => return if (mode == .absolute_x) self.effectiveAddress(mode, instruction).page_crossings else 0,
+                .stop => @panic("CPU halt."),
+                .not_supported => comptime unreachable,
+            }
+        }
+
+        inline fn effectiveAddress(self: *Self, comptime mode: AddressingMode, instruction: Instruction) EffectiveAddress {
+            return switch (mode) {
+                .zero_page => .{ .address = instruction.operand_u8() },
+                .zero_page_x => .{ .address = instruction.operand_u8() +% self.x },
+                .zero_page_y => .{ .address = instruction.operand_u8() +% self.y },
+                .absolute => .{ .address = instruction.operand_u16() },
+                .absolute_x => indexed(instruction.operand_u16(), self.x),
+                .absolute_y => indexed(instruction.operand_u16(), self.y),
+                .indirect_x => .{ .address = self.read_zero_page_u16(instruction.operand_u8() +% self.x) },
+                .indirect_y => indexed(self.read_zero_page_u16(instruction.operand_u8()), self.y),
+                .implied, .accumulator, .immediate, .relative, .indirect => comptime unreachable,
+            };
+        }
+
+        inline fn indexed(base: u16, index: u8) EffectiveAddress {
+            return .{ .address = base +% index, .page_crossings = ((base & 0xFF) + index) >> 8 };
+        }
+
+        inline fn isSamePage(a: u16, b: u16) bool {
+            return (a ^ b) & 0xFF00 == 0;
+        }
+
+        /// The high byte of a pointer at $FF is at $00.
+        inline fn read_zero_page_u16(self: *Self, address: u8) u16 {
+            const lo = self.read_u8(address);
+            const hi = self.read_u8(address +% 1);
+            return joinBytes(lo, hi);
+        }
+
         /// An NMI has priority over an IRQ.
-        noinline fn enterInterrupt(self: *Self) u8 {
-            const vector: u16, const cycle_count: u8 = if (self.interrupt_requests.nmi == 1) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
+        noinline fn enterInterrupt(self: *Self) u32 {
+            const vector: u16, const cycle_count: u32 = if (self.interrupt_requests.nmi == 1) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
             self.interrupt_requests.nmi = 0;
             self.jumps_to_itself = .clear;
             self.push_u16(self.pc);
-            self.push_u8(@bitCast(self.status));
-            self.status.b = 0;
+            self.push_u8(@bitCast(self.status.pack()));
             self.status.interrupt_disable = 1;
             self.pc = self.read_u16(vector);
             return cycle_count;
         }
 
-        fn op_nop(self: *Self, comptime op_code: u8) u8 {
-            if (comptime op_table[op_code].@"1" != null) {
-                const operand = self.fetch_operand(op_code);
-                return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
-            } else {
-                self.dummy_read_at_pc();
-                return cycles(op_code);
-            }
-        }
+        const op_nop: Operation = .nop;
 
-        fn op_not_supported(_: *Self, comptime op_code: u8) u8 {
-            @panic(std.fmt.comptimePrint("Operation not supported: 0x{X:02}", .{op_code}));
-        }
-
-        fn op_stp(_: *Self, comptime _: u8) u8 {
-            @panic("CPU halt.");
-        }
-
-        fn load(comptime register: []const u8) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_code);
-                    @field(self, register) = operand.value;
-                    self.status.zero = @bitCast(@field(self, register) == 0);
-                    self.status.negative = @bitCast(@field(self, register) & 0x80 != 0);
-                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
+        fn load(comptime register: Register) Operation {
+            return .{ .read = struct {
+                fn apply(self: *Self, value: u8) void {
+                    @field(self, @tagName(register)) = value;
+                    self.status.setZeroAndNegative(value);
                 }
-            }.op;
+            }.apply };
         }
-        const op_lda = load("a");
-        const op_ldx = load("x");
-        const op_ldy = load("y");
+        const op_lda = load(.a);
+        const op_ldx = load(.x);
+        const op_ldy = load(.y);
 
-        fn store(comptime register: []const u8) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_code);
-                    self.write_u8(operand.address.?, @field(self, register));
-                    return cycles(op_code);
+        const op_sta: Operation = .{ .store = .a };
+        const op_stx: Operation = .{ .store = .x };
+        const op_sty: Operation = .{ .store = .y };
+
+        fn addWithCarry(self: *Self, value: u8) void {
+            const sum = @as(u16, self.a) + value + self.status.carry;
+            const result: u8 = @truncate(sum);
+            self.status.carry = @intCast(sum >> 8);
+            self.status.overflow_source = (result ^ self.a) & (result ^ value);
+            self.status.setZeroAndNegative(result);
+            self.a = result;
+        }
+        fn subtractWithBorrow(self: *Self, value: u8) void {
+            self.addWithCarry(~value);
+        }
+        const op_adc: Operation = .{ .read = addWithCarry };
+        const op_sbc: Operation = .{ .read = subtractWithBorrow };
+
+        /// `amount` wraps around, so 0xFF decrements.
+        fn addToMemory(comptime amount: u8) Operation {
+            return .{ .modify = struct {
+                fn apply(self: *Self, value: u8) u8 {
+                    const result = value +% amount;
+                    self.status.setZeroAndNegative(result);
+                    return result;
                 }
-            }.op;
+            }.apply };
         }
-        const op_sta = store("a");
-        const op_stx = store("x");
-        const op_sty = store("y");
+        const op_inc = addToMemory(1);
+        const op_dec = addToMemory(0xFF);
 
-        fn add_with_carry(comptime invert: bool) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_code);
-                    const value = if (invert) ~operand.value else operand.value;
-                    var result, const carry1 = @addWithOverflow(self.a, value);
-                    result, const carry2 = @addWithOverflow(result, self.status.carry);
-
-                    self.status.carry = carry1 | carry2;
-                    self.status.zero = @bitCast(result == 0);
-                    self.status.overflow = @bitCast((result ^ self.a) & (result ^ value) & 0x80 != 0);
-                    self.status.negative = @bitCast(result & 0x80 != 0);
-                    self.a = result;
-
-                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
+        /// `amount` wraps around, so 0xFF decrements.
+        fn addToRegister(comptime register: Register, comptime amount: u8) Operation {
+            return .{ .control = struct {
+                fn apply(self: *Self) void {
+                    const result = @field(self, @tagName(register)) +% amount;
+                    @field(self, @tagName(register)) = result;
+                    self.status.setZeroAndNegative(result);
                 }
-            }.op;
+            }.apply };
         }
-        const op_adc = add_with_carry(false);
-        const op_sbc = add_with_carry(true);
+        const op_inx = addToRegister(.x, 1);
+        const op_dex = addToRegister(.x, 0xFF);
+        const op_iny = addToRegister(.y, 1);
+        const op_dey = addToRegister(.y, 0xFF);
 
-        fn increment_memory(comptime amount: i3) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_code);
-                    const result = if (amount >= 0) operand.value +% amount else operand.value -% (-amount);
-                    self.write_u8(operand.address.?, operand.value);
-                    self.write_u8(operand.address.?, result);
-                    self.status.zero = @bitCast(result == 0);
-                    self.status.negative = @bitCast(result & 0x80 != 0);
-                    return cycles(op_code);
-                }
-            }.op;
-        }
-        fn increment_register(comptime register: []const u8, comptime amount: i3) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    self.dummy_read_at_pc();
-                    const result = if (amount >= 0) @field(self, register) +% amount else @field(self, register) -% (-amount);
-                    @field(self, register) = result;
-                    self.status.zero = @bitCast(result == 0);
-                    self.status.negative = @bitCast(result & 0x80 != 0);
-                    return cycles(op_code);
-                }
-            }.op;
-        }
-        const op_inc = increment_memory(1);
-        const op_dec = increment_memory(-1);
-        const op_inx = increment_register("x", 1);
-        const op_dex = increment_register("x", -1);
-        const op_iny = increment_register("y", 1);
-        const op_dey = increment_register("y", -1);
-
-        const BitwiseOp = enum { And, Or, Xor };
-        fn bitwise_op(comptime operation: BitwiseOp) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const operand = self.fetch_operand(op_code);
-                    const result = switch (operation) {
-                        .And => self.a & operand.value,
-                        .Or => self.a | operand.value,
-                        .Xor => self.a ^ operand.value,
+        fn bitwise(comptime operator: enum { @"and", @"or", xor }) Operation {
+            return .{ .read = struct {
+                fn apply(self: *Self, value: u8) void {
+                    self.a = switch (operator) {
+                        .@"and" => self.a & value,
+                        .@"or" => self.a | value,
+                        .xor => self.a ^ value,
                     };
-                    self.status.zero = @bitCast(result == 0);
-                    self.status.negative = @bitCast(result & 0x80 != 0);
-                    self.a = result;
-                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
+                    self.status.setZeroAndNegative(self.a);
                 }
-            }.op;
+            }.apply };
         }
-        const op_and = bitwise_op(.And);
-        const op_ora = bitwise_op(.Or);
-        const op_eor = bitwise_op(.Xor);
+        const op_and = bitwise(.@"and");
+        const op_ora = bitwise(.@"or");
+        const op_eor = bitwise(.xor);
 
-        fn op_bit(self: *Self, comptime op_code: u8) u8 {
-            const operand = self.fetch_operand(op_code).value;
-            const result = self.a & operand;
-            self.status.zero = @bitCast(result == 0);
-            self.status.overflow = @bitCast(operand & 0x40 != 0);
-            self.status.negative = @bitCast(operand & 0x80 != 0);
-
-            return cycles(op_code);
-        }
-
-        fn op_asl(self: *Self, comptime op_code: u8) u8 {
-            const operand = self.fetch_operand(op_code);
-            const result, const carry = @shlWithOverflow(operand.value, 1);
-            if (operand.address) |address| {
-                self.write_u8(address, operand.value);
-                self.write_u8(address, result);
-            } else {
-                self.a = result;
+        const op_bit: Operation = .{ .read = struct {
+            fn apply(self: *Self, value: u8) void {
+                self.status.zero_source = self.a & value;
+                self.status.overflow_source = value << 1;
+                self.status.negative_source = value;
             }
-            self.status.zero = @bitCast(result == 0);
-            self.status.carry = carry;
-            self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_code);
-        }
+        }.apply };
 
-        fn branch(comptime flag: []const u8, comptime condition: u1) OpFn {
-            return struct {
-                fn op(self: *Self, comptime _: u8) u8 {
-                    const offset = @as(i8, @bitCast(self.read_next_u8()));
-                    if (@field(self.status, flag) != condition) return 2;
-
-                    const new_pc: u16 = @bitCast(@as(i16, @bitCast(self.pc)) +% offset);
-                    const page_crossed = self.pc ^ new_pc & 0xff00 != 0;
-                    if (builtin.is_test) {
-                        self.dummy_read_at_pc();
-                        if (page_crossed) {
-                            const new_pc_without_carry: u16 = (self.pc & 0xff00) | (new_pc & 0x00ff);
-                            _ = self.read_u8(new_pc_without_carry);
-                        }
-                    }
-                    self.pc = new_pc;
-                    return @as(u8, 3) + @as(u1, @bitCast(page_crossed));
+        fn compare(comptime register: Register) Operation {
+            return .{ .read = struct {
+                fn apply(self: *Self, value: u8) void {
+                    const register_value = @field(self, @tagName(register));
+                    self.status.carry = @intFromBool(register_value >= value);
+                    self.status.setZeroAndNegative(register_value -% value);
                 }
-            }.op;
+            }.apply };
         }
-        const op_bcc = branch("carry", 0);
-        const op_bcs = branch("carry", 1);
-        const op_beq = branch("zero", 1);
-        const op_bne = branch("zero", 0);
-        const op_bpl = branch("negative", 0);
-        const op_bmi = branch("negative", 1);
-        const op_bvc = branch("overflow", 0);
-        const op_bvs = branch("overflow", 1);
+        const op_cmp = compare(.a);
+        const op_cpx = compare(.x);
+        const op_cpy = compare(.y);
 
-        fn compare(comptime register: []const u8) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    const value = @field(self, register);
-                    const operand = self.fetch_operand(op_code);
-                    self.status.carry = @bitCast(value >= operand.value);
-                    self.status.zero = @bitCast(value == operand.value);
-                    self.status.negative = @bitCast((value -% operand.value) & 0x80 != 0);
-                    return cycles(op_code) + @as(u1, @bitCast(operand.page_crossed));
+        fn shift(comptime direction: enum { left, right }, comptime shifted_in: enum { zero, carry }) Operation {
+            return .{ .modify = struct {
+                fn apply(self: *Self, value: u8) u8 {
+                    const bit_in = if (shifted_in == .carry) self.status.carry else 0;
+                    const result = switch (direction) {
+                        .left => value << 1 | bit_in,
+                        .right => value >> 1 | bit_in << 7,
+                    };
+                    self.status.carry = if (direction == .left) value >> 7 else value & 1;
+                    self.status.setZeroAndNegative(result);
+                    return result;
                 }
-            }.op;
+            }.apply };
         }
-        const op_cmp = compare("a");
-        const op_cpx = compare("x");
-        const op_cpy = compare("y");
+        const op_asl = shift(.left, .zero);
+        const op_lsr = shift(.right, .zero);
+        const op_rol = shift(.left, .carry);
+        const op_ror = shift(.right, .carry);
 
-        fn op_jmp(self: *Self, comptime op_code: u8) u8 {
-            const instruction_address = self.pc -% 1;
-            const address = self.read_next_u16();
-            self.jumps_to_itself = if (address == instruction_address) .set else .clear;
-            self.pc = address;
-            return cycles(op_code);
-        }
+        const op_bcc: Operation = .{ .branch = .{ .flag = .carry, .taken_when = false } };
+        const op_bcs: Operation = .{ .branch = .{ .flag = .carry, .taken_when = true } };
+        const op_bne: Operation = .{ .branch = .{ .flag = .zero, .taken_when = false } };
+        const op_beq: Operation = .{ .branch = .{ .flag = .zero, .taken_when = true } };
+        const op_bpl: Operation = .{ .branch = .{ .flag = .negative, .taken_when = false } };
+        const op_bmi: Operation = .{ .branch = .{ .flag = .negative, .taken_when = true } };
+        const op_bvc: Operation = .{ .branch = .{ .flag = .overflow, .taken_when = false } };
+        const op_bvs: Operation = .{ .branch = .{ .flag = .overflow, .taken_when = true } };
 
-        fn op_jmp_indirect(self: *Self, comptime op_code: u8) u8 {
-            const ptr = self.read_next_u16();
-            if (ptr & 0x00ff == 0x00ff) {
-                self.pc = @as(u16, self.read_u8(ptr)) | (@as(u16, self.read_u8(ptr & 0xff00)) << 8);
-            } else {
-                self.pc = self.read_u16(ptr);
+        const op_jmp: Operation = .{ .jump = struct {
+            fn apply(self: *Self, instruction: Instruction) void {
+                const instruction_address = self.pc -% AddressingMode.instructionLength(.absolute);
+                self.pc = instruction.operand_u16();
+                self.jumps_to_itself = if (self.pc == instruction_address) .set else .clear;
             }
-            return cycles(op_code);
-        }
+        }.apply };
 
-        fn op_jsr(self: *Self, comptime op_code: u8) u8 {
-            const address_lo = @as(u16, self.read_next_u8());
-            _ = self.read_stack_u8();
-            self.push_u16(self.pc);
-            const address_hi = @as(u16, self.read_next_u8());
-            self.pc = (address_hi << 8) | address_lo;
-            return cycles(op_code);
-        }
-        fn op_rts(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            _ = self.read_u8(0x0100 +% @as(u16, self.s));
-            self.pc = self.pull_u16() +% 1;
-            _ = self.read_u8(self.pc -% 1);
-            return cycles(op_code);
-        }
-        fn op_rti(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            self.status = @bitCast((@as(u8, @bitCast(self.status)) & 0x30) | (self.pull_u8() & 0xcf));
-            self.pc = self.pull_u16();
-            return cycles(op_code);
-        }
-        fn op_brk(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            self.push_u16(self.pc +% 1);
-            self.push_u8(@as(u8, @bitCast(self.status)) | 0x30);
-            self.pc = self.read_u16(0xfffe);
-            self.status.interrupt_disable = 1;
-            return cycles(op_code);
-        }
-
-        fn op_lsr(self: *Self, comptime op_code: u8) u8 {
-            const operand = self.fetch_operand(op_code);
-            const result = operand.value >> 1;
-            if (operand.address) |address| {
-                self.write_u8(address, operand.value);
-                self.write_u8(address, result);
-            } else {
-                self.a = result;
+        /// The high byte of a pointer at $xxFF is at $xx00.
+        const op_jmp_indirect: Operation = .{ .jump = struct {
+            fn apply(self: *Self, instruction: Instruction) void {
+                const pointer = instruction.operand_u16();
+                const lo = self.read_u8(pointer);
+                const hi = self.read_u8((pointer & 0xFF00) | @as(u8, @truncate(pointer +% 1)));
+                self.pc = joinBytes(lo, hi);
             }
+        }.apply };
 
-            self.status.carry = @bitCast(operand.value & 0x01 != 0);
-            self.status.zero = @bitCast(result == 0);
-            self.status.negative = 0;
-            return cycles(op_code);
-        }
-
-        fn op_pha(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            self.push_u8(self.a);
-            return cycles(op_code);
-        }
-        fn op_php(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            self.push_u8(@as(u8, @bitCast(self.status)) | 0x30);
-            return cycles(op_code);
-        }
-        fn op_pla(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            self.a = self.pull_u8();
-            self.status.zero = @bitCast(self.a == 0);
-            self.status.negative = @bitCast(self.a & 0x80 != 0);
-            return cycles(op_code);
-        }
-        fn op_plp(self: *Self, comptime op_code: u8) u8 {
-            self.dummy_read_at_pc();
-            const b = self.status.b;
-            self.status = @bitCast(self.pull_u8() | 0x20);
-            self.status.b = b;
-            return cycles(op_code);
-        }
-        fn op_rol(self: *Self, comptime op_code: u8) u8 {
-            const operand = self.fetch_operand(op_code);
-            const result = operand.value << 1 | @as(u8, self.status.carry);
-            if (operand.address) |address| {
-                self.write_u8(address, operand.value);
-                self.write_u8(address, result);
-            } else {
-                self.a = result;
-            }
-            self.status.carry = @bitCast(operand.value & 0x80 != 0);
-            self.status.zero = @bitCast(result == 0);
-            self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_code);
-        }
-        fn op_ror(self: *Self, comptime op_code: u8) u8 {
-            const operand = self.fetch_operand(op_code);
-            const result = operand.value >> 1 | (@as(u8, self.status.carry) << 7);
-            if (operand.address) |address| {
-                self.write_u8(address, operand.value);
-                self.write_u8(address, result);
-            } else {
-                self.a = result;
-            }
-            self.status.carry = @bitCast(operand.value & 0x01 != 0);
-            self.status.zero = @bitCast(result == 0);
-            self.status.negative = @bitCast(result & 0x80 != 0);
-            return cycles(op_code);
-        }
-        fn set_flag(comptime flag_name: []const u8, comptime value: u1) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    self.dummy_read_at_pc();
-                    @field(self.status, flag_name) = value;
-                    return cycles(op_code);
+        const op_jsr: Operation = .{
+            .jump = struct {
+                fn apply(self: *Self, instruction: Instruction) void {
+                    const lo = instruction.operand_u8();
+                    self.push_u16(self.pc -% 1);
+                    // The pushes come first, because they overwrite the high byte when the code runs in the stack.
+                    const hi = instruction.bytes[2];
+                    self.pc = joinBytes(lo, hi);
                 }
-            }.op;
-        }
-        const op_clc = set_flag("carry", 0);
-        const op_sec = set_flag("carry", 1);
-        const op_cli = set_flag("interrupt_disable", 0);
-        const op_sei = set_flag("interrupt_disable", 1);
-        const op_cld = set_flag("decimal", 0);
-        const op_sed = set_flag("decimal", 1);
-        const op_clv = set_flag("overflow", 0);
+            }.apply,
+        };
 
-        fn transfer(comptime register_from: []const u8, comptime register_to: []const u8, comptime update_status: bool) OpFn {
-            return struct {
-                fn op(self: *Self, comptime op_code: u8) u8 {
-                    self.dummy_read_at_pc();
-                    @field(self, register_to) = @field(self, register_from);
-                    if (update_status) {
-                        self.status.zero = @bitCast(@field(self, register_to) == 0);
-                        self.status.negative = @bitCast(@field(self, register_to) & 0x80 != 0);
-                    }
-                    return cycles(op_code);
+        const op_rts: Operation = .{ .control = struct {
+            fn apply(self: *Self) void {
+                self.pc = self.pull_u16() +% 1;
+            }
+        }.apply };
+
+        const op_rti: Operation = .{ .control = struct {
+            fn apply(self: *Self) void {
+                self.pullStatus();
+                self.pc = self.pull_u16();
+            }
+        }.apply };
+
+        const op_brk: Operation = .{ .control = struct {
+            fn apply(self: *Self) void {
+                self.push_u16(self.pc +% 1);
+                self.pushStatusFromInstruction();
+                self.pc = self.read_u16(0xFFFE);
+                self.status.interrupt_disable = 1;
+            }
+        }.apply };
+
+        const op_pha: Operation = .{ .control = struct {
+            fn apply(self: *Self) void {
+                self.push_u8(self.a);
+            }
+        }.apply };
+
+        const op_pla: Operation = .{ .control = struct {
+            fn apply(self: *Self) void {
+                self.a = self.pull_u8();
+                self.status.setZeroAndNegative(self.a);
+            }
+        }.apply };
+
+        const op_php: Operation = .{ .control = pushStatusFromInstruction };
+        const op_plp: Operation = .{ .control = pullStatus };
+
+        fn setFlag(comptime flag: Flag, comptime value: u1) Operation {
+            return .{ .control = struct {
+                fn apply(self: *Self) void {
+                    self.status.set(flag, value);
                 }
-            }.op;
+            }.apply };
         }
-        const op_tax = transfer("a", "x", true);
-        const op_tay = transfer("a", "y", true);
-        const op_tsx = transfer("s", "x", true);
-        const op_txs = transfer("x", "s", false);
-        const op_txa = transfer("x", "a", true);
-        const op_tya = transfer("y", "a", true);
+        const op_clc = setFlag(.carry, 0);
+        const op_sec = setFlag(.carry, 1);
+        const op_cli = setFlag(.interrupt_disable, 0);
+        const op_sei = setFlag(.interrupt_disable, 1);
+        const op_cld = setFlag(.decimal, 0);
+        const op_sed = setFlag(.decimal, 1);
+        const op_clv = setFlag(.overflow, 0);
+
+        fn transfer(comptime from: Register, comptime to: Register) Operation {
+            return .{ .control = struct {
+                fn apply(self: *Self) void {
+                    const value = @field(self, @tagName(from));
+                    @field(self, @tagName(to)) = value;
+                    if (to != .s) self.status.setZeroAndNegative(value);
+                }
+            }.apply };
+        }
+        const op_tax = transfer(.a, .x);
+        const op_tay = transfer(.a, .y);
+        const op_tsx = transfer(.s, .x);
+        const op_txs = transfer(.x, .s);
+        const op_txa = transfer(.x, .a);
+        const op_tya = transfer(.y, .a);
+
+        fn pushStatusFromInstruction(self: *Self) void {
+            var flags = self.status.pack();
+            flags.b = 1;
+            self.push_u8(@bitCast(flags));
+        }
+
+        fn pullStatus(self: *Self) void {
+            self.status = .unpack(@bitCast(self.pull_u8()));
+        }
 
         inline fn push_u8(self: *Self, value: u8) void {
-            self.write_u8(0x0100 +% @as(u16, self.s), value);
+            self.write_u8(stackAddress(self.s), value);
             self.s -%= 1;
         }
         inline fn push_u16(self: *Self, value: u16) void {
             self.push_u8(@truncate(value >> 8));
-            self.push_u8(@truncate(value & 0x00ff));
+            self.push_u8(@truncate(value));
         }
         inline fn pull_u8(self: *Self) u8 {
-            _ = self.read_u8(0x0100 +% @as(u16, self.s));
             self.s +%= 1;
-            return self.read_u8(0x0100 +% @as(u16, self.s));
+            return self.read_u8(stackAddress(self.s));
         }
         inline fn pull_u16(self: *Self) u16 {
-            self.s +%= 1;
-            const lo = @as(u16, self.read_u8(0x0100 +% @as(u16, self.s)));
-            self.s +%= 1;
-            const hi = @as(u16, self.read_u8(0x0100 +% @as(u16, self.s)));
-            return hi << 8 | lo;
+            const lo = self.pull_u8();
+            const hi = self.pull_u8();
+            return joinBytes(lo, hi);
         }
-        inline fn read_stack_u8(self: *Self) u8 {
-            return self.read_u8(0x0100 +% @as(u16, self.s));
-        }
-
-        inline fn fetch_operand(self: *Self, comptime op_code: u8) Operand {
-            return @call(.always_inline, op_table[op_code].@"1".?, .{self});
-        }
-        inline fn cycles(comptime op_code: u8) u8 {
-            return op_table[op_code].@"2";
-        }
-
-        // TODO: clean this mess
-        fn @"accumulator mode"(self: *Self) Operand {
-            self.dummy_read_at_pc();
-            return .{ .value = self.a };
-        }
-        fn @"#immediate mode"(self: *Self) Operand {
-            return .{ .value = self.read_next_u8() };
-        }
-        fn @"zero page mode"(self: *Self) Operand {
-            const address = self.read_next_u8();
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = false };
-        }
-        fn @"zero page mode: write"(self: *Self) Operand {
-            const address = self.read_next_u8();
-            return .{ .address = address, .value = 0, .page_crossed = false };
-        }
-        fn @"zero page,x mode"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const address = index +% self.x;
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = false };
-        }
-        fn @"zero page,x mode: write"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const address = index +% self.x;
-            return .{ .address = address, .value = 0, .page_crossed = false };
-        }
-        fn @"zero page,y mode"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const address = index +% self.y;
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = false };
-        }
-        fn @"zero page,y mode: write"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const address = index +% self.y;
-            return .{ .address = address, .value = 0, .page_crossed = false };
-        }
-        fn @"absolute mode"(self: *Self) Operand {
-            const address = self.read_next_u16();
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = false };
-        }
-        fn @"absolute mode: write"(self: *Self) Operand {
-            const address = self.read_next_u16();
-            return .{ .address = address, .value = 0, .page_crossed = false };
-        }
-        fn @"absolute,x mode"(self: *Self) Operand {
-            const lo = @as(u16, self.read_next_u8());
-            const hi = @as(u16, self.read_next_u8()) << 8;
-            const address = (hi | lo) +% self.x;
-            const address_without_carry = hi | (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            }
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = page_crossed };
-        }
-        fn @"absolute,x mode: write"(self: *Self) Operand {
-            const lo = @as(u16, self.read_next_u8());
-            const hi = @as(u16, self.read_next_u8()) << 8;
-            const address = (hi | lo) +% self.x;
-            const address_without_carry = hi | (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            } else {
-                _ = self.read_u8(address);
-            }
-            return .{ .address = address, .value = 0, .page_crossed = page_crossed };
-        }
-        fn @"absolute,y mode"(self: *Self) Operand {
-            const lo = @as(u16, self.read_next_u8());
-            const hi = @as(u16, self.read_next_u8()) << 8;
-            const address = (hi | lo) +% self.y;
-            const address_without_carry = hi | (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            }
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = page_crossed };
-        }
-        fn @"absolute,y mode: write"(self: *Self) Operand {
-            const lo = @as(u16, self.read_next_u8());
-            const hi = @as(u16, self.read_next_u8()) << 8;
-            const address = (hi | lo) +% self.y;
-            const address_without_carry = hi | (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            } else {
-                _ = self.read_u8(address);
-            }
-
-            return .{ .address = address, .value = 0, .page_crossed = page_crossed };
-        }
-        fn @"(indirect,x) mode"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const lo = @as(u16, self.read_u8(index +% self.x));
-            const hi = @as(u16, self.read_u8(index +% self.x +% 1)) << 8;
-            const address = hi | lo;
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = false };
-        }
-        fn @"(indirect,x) mode: write"(self: *Self) Operand {
-            const index = self.read_next_u8();
-            _ = self.read_u8(index);
-            const lo = @as(u16, self.read_u8(index +% self.x));
-            const hi = @as(u16, self.read_u8(index +% self.x +% 1)) << 8;
-            const address = hi | lo;
-            return .{ .address = address, .value = 0, .page_crossed = false };
-        }
-        fn @"(indirect),y mode"(self: *Self) Operand {
-            const base_index = self.read_next_u8();
-            const lo = @as(u16, self.read_u8(base_index));
-            const hi = @as(u16, self.read_u8(base_index +% 1)) << 8;
-            const address = (hi | lo) +% self.y;
-            const address_without_carry = hi | (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            }
-            return .{ .address = address, .value = self.read_u8(address), .page_crossed = page_crossed };
-        }
-        fn @"(indirect),y mode: write"(self: *Self) Operand {
-            const base_index = self.read_next_u8();
-            const lo = @as(u16, self.read_u8(base_index));
-            const hi = @as(u16, self.read_u8(base_index +% 1)) << 8;
-            const address = (hi | lo) +% self.y;
-            const address_without_carry = hi + (address & 0x00ff);
-            const page_crossed = address & 0xff00 != hi;
-            if (page_crossed) {
-                _ = self.read_u8(address_without_carry);
-            } else {
-                _ = self.read_u8(address);
-            }
-            return .{ .address = address, .value = 0, .page_crossed = page_crossed };
+        inline fn stackAddress(s: u8) u16 {
+            return 0x0100 | @as(u16, s);
         }
     };
 }

@@ -41,7 +41,9 @@ pub const Cartridge = struct {
 
     /// The 8 KB window that contains `address`, which is in $6000-$FFFF.
     pub inline fn prgWindow(self: *const Cartridge, address: u16) PrgWindow {
-        return self.prg_windows[(address - prg_memory.prg_windows_start) / prg_memory.prg_window_size];
+        // Subtracting after the division lets the compiler fold the subtraction into the offset of the load.
+        const first_window = prg_memory.prg_windows_start / prg_memory.prg_window_size;
+        return self.prg_windows[address / prg_memory.prg_window_size - first_window];
     }
 
     /// Writes a mapper register at $8000-$FFFF.

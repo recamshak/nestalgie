@@ -2,6 +2,7 @@ const std = @import("std");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const PpuMemory = @import("./mapper/ppu_memory.zig").PpuMemory;
 const prg_window_size = @import("./mapper/prg_memory.zig").prg_window_size;
+const prg_windows_start = @import("./mapper/prg_memory.zig").prg_windows_start;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
@@ -27,8 +28,14 @@ pub fn Nes(comptime Frontend: type) type {
         controller: Controller,
         cartridge: Cartridge,
         internal_ram: [2048]u8 = @splat(0),
+        /// Copy of an instruction whose bytes are not adjacent in memory.
+        split_instruction: [CPU.max_instruction_length]u8 = undefined,
         oam_dma_pending: CPU.HotFlag = .clear,
+        /// Excludes `batch_cycles`.
         total_cpu_cycles: u64 = 0,
+        /// CPU cycles that `runCpuUntil` has run and not yet added to `total_cpu_cycles`. Counting them in 32 bits saves
+        /// a 64-bit addition in memory for every instruction.
+        batch_cycles: u32 = 0,
         /// PPU dots the CPU has run since the start of the current scanline. The excess carries into the next scanline.
         cpu_lead_dots: u32 = 0,
 
@@ -40,15 +47,24 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        /// `read_u8` for the instruction stream, which is nearly always in PRG-ROM. The other paths are out of line
-        /// to keep the instruction handlers small in the 32 KB instruction cache of the ESP32-S3.
-        pub inline fn readCode(self: *Self, address: u16) u8 {
-            if (address >= 0x6000) return self.cartridge.readPrg(address);
-            return self.readCodeOutsidePrgRom(address);
+        /// The instruction at `address`, up to its longest length. The pointer is valid until the next call.
+        /// The code is nearly always in PRG-ROM. The other paths are out of line to keep the CPU small.
+        pub inline fn instructionAt(self: *Self, address: u16) [*]const u8 {
+            const offset = address % prg_window_size;
+            if (address >= prg_windows_start and offset <= prg_window_size - CPU.max_instruction_length) {
+                return self.cartridge.prgWindow(address)[offset..].ptr;
+            }
+            return self.instructionOutsidePrgWindow(address);
         }
 
-        noinline fn readCodeOutsidePrgRom(self: *Self, address: u16) u8 {
-            return self.read_u8(address);
+        /// Code in RAM is only copied at the end of a mirror, because `JSR` can overwrite its own operand in the stack.
+        noinline fn instructionOutsidePrgWindow(self: *Self, address: u16) [*]const u8 {
+            const ram_offset = address % self.internal_ram.len;
+            if (address < 0x2000 and ram_offset <= self.internal_ram.len - CPU.max_instruction_length) {
+                return self.internal_ram[ram_offset..].ptr;
+            }
+            for (&self.split_instruction, 0..) |*byte, offset| byte.* = self.read_u8(address +% @as(u16, @intCast(offset)));
+            return &self.split_instruction;
         }
 
         pub inline fn write_u8(self: *Self, address: u16, value: u8) void {
@@ -62,7 +78,7 @@ pub fn Nes(comptime Frontend: type) type {
         noinline fn readRegister(self: *Self, address: u16) u8 {
             return switch (address) {
                 0x2000...0x3FFF => self.ppu.read_u8(address),
-                0x4015 => self.apu.readStatus(self.total_cpu_cycles),
+                0x4015 => self.apu.readStatus(self.currentCycle()),
                 0x4016 => self.controller.readController1(),
                 0x4017 => self.controller.readController2(),
                 else => 0, // TODO: add missing mappings
@@ -73,7 +89,7 @@ pub fn Nes(comptime Frontend: type) type {
         noinline fn writeRegisterOrMapper(self: *Self, address: u16, value: u8) void {
             switch (address) {
                 0x2000...0x3FFF => self.ppu.write_u8(address, value),
-                0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.total_cpu_cycles, address, value),
+                0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.currentCycle(), address, value),
                 0x4014 => {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
                     self.oam_dma_pending = .set;
@@ -82,7 +98,7 @@ pub fn Nes(comptime Frontend: type) type {
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
-                    self.apu.catchUp(self.total_cpu_cycles);
+                    self.apu.catchUp(self.currentCycle());
                     self.cartridge.write_u8(address, value);
                     self.updateMapperIrq();
                 },
@@ -170,34 +186,46 @@ pub fn Nes(comptime Frontend: type) type {
             return last_step.completes == .frame;
         }
 
-        /// Runs whole instructions until the CPU reaches `end_dot` of the current scanline.
-        fn runCpuUntil(self: *Self, end_dot: u32) void {
-            while (self.cpu_lead_dots < end_dot) {
-                if (self.cpu.isIdle()) return self.repeatJumpUntil(end_dot);
-                self.cpu_lead_dots += self.stepCpu() * dots_per_cpu_cycle;
-            }
+        /// CPU cycle at which the current instruction started.
+        fn currentCycle(self: *const Self) u64 {
+            return self.total_cpu_cycles + self.batch_cycles;
         }
 
-        /// Adds the time of the whole jumps that an idle CPU executes to reach `end_dot`.
-        fn repeatJumpUntil(self: *Self, end_dot: u32) void {
-            const dots_per_jump = CPU.absolute_jmp_cycles * dots_per_cpu_cycle;
-            const jumps = std.math.divCeil(u32, end_dot - self.cpu_lead_dots, dots_per_jump) catch unreachable;
-            self.cpu_lead_dots += jumps * dots_per_jump;
-            self.total_cpu_cycles += jumps * CPU.absolute_jmp_cycles;
+        /// Runs whole instructions until the CPU reaches `end_dot` of the current scanline.
+        fn runCpuUntil(self: *Self, end_dot: u32) void {
+            if (self.cpu_lead_dots >= end_dot) return;
+            const min_cycles = std.math.divCeil(u32, end_dot - self.cpu_lead_dots, dots_per_cpu_cycle) catch unreachable;
+            var cycles: u32 = 0;
+            while (cycles < min_cycles) {
+                self.batch_cycles = cycles;
+                cycles += if (self.cpu.isIdle()) repeatedJumpCycles(min_cycles - cycles) else self.executeInstruction();
+            }
+            self.batch_cycles = 0;
+            self.total_cpu_cycles += cycles;
+            self.cpu_lead_dots += cycles * dots_per_cpu_cycle;
+        }
+
+        /// The cycles of the whole jumps that an idle CPU executes in at least `min_cycles`.
+        fn repeatedJumpCycles(min_cycles: u32) u32 {
+            const jumps = std.math.divCeil(u32, min_cycles, CPU.absolute_jmp_cycles) catch unreachable;
+            return jumps * CPU.absolute_jmp_cycles;
         }
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
-        /// APU register writes take effect at the first cycle of the instruction.
         pub fn stepCpu(self: *Self) u32 {
-            var cycles: u32 = self.cpu.execute_next_op();
-            if (self.oam_dma_pending.isSet()) {
-                self.oam_dma_pending = .clear;
-                // The DMA waits one extra cycle to start on an even (get) cycle.
-                const starts_on_odd_cycle = (self.total_cpu_cycles + cycles) % 2 == 1;
-                cycles += oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
-            }
+            const cycles = self.executeInstruction();
             self.total_cpu_cycles += cycles;
             return cycles;
+        }
+
+        /// `stepCpu` without counting the cycles. APU register writes take effect at the first cycle of the instruction.
+        inline fn executeInstruction(self: *Self) u32 {
+            const cycles = self.cpu.execute_next_op();
+            if (!self.oam_dma_pending.isSet()) return cycles;
+            self.oam_dma_pending = .clear;
+            // The DMA waits one extra cycle to start on an even (get) cycle.
+            const starts_on_odd_cycle = (self.currentCycle() + cycles) % 2 == 1;
+            return cycles + oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
         }
     };
 }
@@ -451,17 +479,23 @@ test "the CPU executes code in RAM" {
     try std.testing.expect(system.nes.cpu.isIdle());
 }
 
-test "the dummy read of an indexed access that crosses a page reaches the PPU register" {
-    const rom = buildRom(0, 1, &.{
-        0xA2, 0x10, // LDX #$10
-        0xBD, 0xF7, 0x20, // LDA $20F7,X reads $2007, then its mirror $2107
+test "an instruction spans two PRG windows whose banks are not adjacent" {
+    var rom = buildRom(4, 4, &.{
+        0xA9, 0x06, 0x8D, 0x00, 0x80, // LDA #6; STA $8000
+        0xA9, 0x04, 0x8D, 0x01, 0x80, // LDA #4; STA $8001 (maps the 8 KB bank 4 at $8000)
+        0x4C, 0xFF, 0x9F, // JMP $9FFF
     });
+    const bank_4 = test_harness.prgBank(&rom, 2)[0..0x2000];
+    bank_4[0x1FFF] = 0xA9; // LDA #
+    const bank_1 = test_harness.prgBank(&rom, 0)[0x2000..];
+    bank_1[0] = 0x5A;
     var system: HeadlessNes = undefined;
     try system.init(&rom);
 
-    for (0..2) |_| _ = system.nes.stepCpu();
+    for (0..6) |_| _ = system.nes.stepCpu();
 
-    try std.testing.expectEqual(@as(u16, 2), @as(u16, @bitCast(system.nes.ppu.v)));
+    try std.testing.expectEqual(0x5A, system.nes.cpu.a);
+    try std.testing.expectEqual(0xA001, system.nes.cpu.pc);
 }
 
 const ntsc_cpu_cycles_per_frame = 29780.5;
@@ -526,6 +560,9 @@ test "fast-forwarding JMP * gives the same state on every scanline as executing 
         0xE8, // $C111: INX
         0xD0, 0xFD, // BNE $C111
         0xC8, // INY
+        0x8D, 0x14, 0x40, // STA $4014 with A = $80
+        0xAE, 0x15, 0x40, 0x86, 0x01, // LDX $4015; STX $01
+        0x8D, 0x11, 0x40, // STA $4011
         0x40, // RTI
     };
     var rom = buildRom(0, 1, &program);
@@ -543,6 +580,7 @@ test "fast-forwarding JMP * gives the same state on every scanline as executing 
 
         try std.testing.expectEqual(reference.nes.total_cpu_cycles, fast_forwarded.nes.total_cpu_cycles);
         try std.testing.expectEqual(reference.nes.cpu_lead_dots, fast_forwarded.nes.cpu_lead_dots);
+        try std.testing.expectEqual(reference.nes.apu.tnd_index_sum, fast_forwarded.nes.apu.tnd_index_sum);
         inline for (.{ "pc", "a", "x", "y", "s", "status" }) |register| {
             try std.testing.expectEqual(@field(reference.nes.cpu, register), @field(fast_forwarded.nes.cpu, register));
         }
