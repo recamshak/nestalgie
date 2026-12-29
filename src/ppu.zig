@@ -394,7 +394,7 @@ pub fn PPU(
                 self.evaluateSprites();
                 // On a skipped scanline only sprite 0 hit needs the background, so one without sprite 0 skips it.
                 // `updateScroll` does not depend on the background fetches. Skipping fetches assumes the
-                // mapper does not watch the fetched addresses, which holds for NROM, UxROM and CNROM but not for MMC2.
+                // mapper does not watch the fetched addresses, which holds for NROM, UxROM, CNROM and AxROM but not for MMC2.
                 // MMC3 watches them, but the `scanline_counter` event stands in for that.
                 const needs_background = video == .draw or (self.hasSprite0() and self.mask.enable_sprite_rendering);
                 if (needs_background) {

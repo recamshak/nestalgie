@@ -6,7 +6,7 @@ const nametable_size = vram_size / 2;
 const ChrWindow = *const [chr_window_size]u8;
 const Nametable = *[nametable_size]u8;
 
-pub const Mirroring = enum { horizontal, vertical };
+pub const Mirroring = enum { horizontal, vertical, first_nametable_only, second_nametable_only };
 
 /// Pattern tables ($0000-$1FFF) backed by CHR-ROM or CHR-RAM, and nametables
 /// ($2000-$2FFF) backed by the console VRAM.
@@ -51,6 +51,8 @@ pub const PpuMemory = struct {
         self.nametables = switch (mirroring) {
             .horizontal => .{ first, first, second, second },
             .vertical => .{ first, second, first, second },
+            .first_nametable_only => @splat(first),
+            .second_nametable_only => @splat(second),
         };
     }
 

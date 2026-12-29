@@ -2,6 +2,7 @@ const std = @import("std");
 const NROM = @import("mapper/nrom.zig").NROM;
 const UXROM = @import("mapper/uxrom.zig").UXROM;
 const CNROM = @import("mapper/cnrom.zig").CNROM;
+const AXROM = @import("mapper/axrom.zig").AXROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
 const PrgRam = @import("mapper/mmc3.zig").PrgRam;
 const ppu_memory = @import("mapper/ppu_memory.zig");
@@ -25,6 +26,7 @@ pub const Cartridge = struct {
         uxrom: UXROM,
         cnrom: CNROM,
         mmc3: MMC3,
+        axrom: AXROM,
     };
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
@@ -51,6 +53,7 @@ pub const Cartridge = struct {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
+            .axrom => |*axrom| axrom.write_u8(value, &self.prg_windows, &self.ppu_memory),
             .cnrom => |*cnrom| cnrom.write_u8(value, &self.ppu_memory),
             .nrom => {},
         }
@@ -60,7 +63,7 @@ pub const Cartridge = struct {
     pub fn writePrgRam(self: *Cartridge, address: u16, value: u8) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.writePrgRam(address, value),
-            .nrom, .uxrom, .cnrom => {},
+            .nrom, .uxrom, .cnrom, .axrom => {},
         }
     }
 
@@ -68,14 +71,14 @@ pub const Cartridge = struct {
     pub fn clockScanlineCounter(self: *Cartridge) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
-            .nrom, .uxrom, .cnrom => {},
+            .nrom, .uxrom, .cnrom, .axrom => {},
         }
     }
 
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.irq(),
-            .nrom, .uxrom, .cnrom => false,
+            .nrom, .uxrom, .cnrom, .axrom => false,
         };
     }
 
@@ -87,6 +90,7 @@ pub const Cartridge = struct {
             2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
             3 => .{ .cnrom = .{ .prg_rom = ines.prg_rom } },
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
+            7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
             else => return CartridgeError.UnsupportedMapper,
         };
         return .{
@@ -94,7 +98,10 @@ pub const Cartridge = struct {
             .prg_windows = switch (mapper) {
                 inline else => |*m| m.prgWindows(),
             },
-            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, ines.mirroring),
+            .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, switch (mapper) {
+                .axrom => AXROM.power_on_mirroring,
+                else => ines.mirroring,
+            }),
         };
     }
 };
@@ -173,4 +180,42 @@ test "bit 6 of the MMC3 bank select swaps the switchable PRG bank at $8000 with 
 
     cartridge.write_u8(0x8000, 0x40);
     try expectPrgRomBanks(.{ 6, 4, 3, 7 }, &cartridge);
+}
+
+test "AxROM switches 32 KB of PRG-ROM and starts with the first bank" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(7, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectPrgRomBanks(.{ 0, 1, 2, 3 }, &cartridge);
+
+    cartridge.write_u8(0x8000, 2);
+    try expectPrgRomBanks(.{ 8, 9, 10, 11 }, &cartridge);
+    // Bank 7 wraps around to bank 3.
+    cartridge.write_u8(0xFFFF, 7);
+    try expectPrgRomBanks(.{ 12, 13, 14, 15 }, &cartridge);
+}
+
+test "bit 4 of the AxROM register selects the nametable that fills the screen, whatever the iNES header says" {
+    for ([_]u8{ 0, 1 }) |header_nametable_arrangement| {
+        var memory: Cartridge.Memory = .{};
+        memory.vram[0] = 1;
+        memory.vram[ppu_memory.vram_size / 2] = 2;
+        var rom = buildRomWithNumberedBanks(7, 4);
+        rom[6] |= header_nametable_arrangement;
+        var cartridge = try Cartridge.load(&rom, &memory);
+        try expectNametables(1, &cartridge);
+
+        cartridge.write_u8(0x8000, 0x11);
+        try expectNametables(2, &cartridge);
+        try expectPrgRomBanks(.{ 4, 5, 6, 7 }, &cartridge);
+        cartridge.write_u8(0x8000, 0x01);
+        try expectNametables(1, &cartridge);
+    }
+}
+
+/// `expected` is the first byte of all four nametables.
+fn expectNametables(expected: u8, cartridge: *const Cartridge) !void {
+    for ([_]u16{ 0x2000, 0x2400, 0x2800, 0x2C00 }) |address| {
+        try std.testing.expectEqual(expected, cartridge.ppu_memory.read(address));
+    }
 }
