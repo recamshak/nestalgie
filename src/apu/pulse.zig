@@ -101,7 +101,7 @@ pub fn advance(self: *Self, cycles: u32) u32 {
     const span = self.timer.advance(cycles, period_cycles);
     defer self.sequencer_step +%= @truncate(span.steps);
     if (self.isMuted()) return 0;
-    return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)].spanSum(self.sequencer_step, span, period_cycles);
+    return self.envelope.volume() * duty_sequences[@backingInt(self.duty)].spanSum(self.sequencer_step, span, period_cycles);
 }
 
 pub fn clockSweep(self: *Self) void {
@@ -130,7 +130,7 @@ fn isMuted(self: *const Self) bool {
 
 pub fn getSample(self: *const Self) u8 {
     if (self.isMuted()) return 0;
-    return self.envelope.volume() * duty_sequences[@intFromEnum(self.duty)].levels[self.sequencer_step];
+    return self.envelope.volume() * duty_sequences[@backingInt(self.duty)].levels[self.sequencer_step];
 }
 
 const testing = @import("std").testing;

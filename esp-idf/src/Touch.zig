@@ -105,7 +105,7 @@ fn queueTransfer(self: Touch) idf.Error!void {
 
 fn encodeCommands() [transfer_bytes]u8 {
     var bytes: [transfer_bytes]u8 = @splat(0);
-    for (commands, 0..) |command, index| bytes[index * 2] = @intFromEnum(command);
+    for (commands, 0..) |command, index| bytes[index * 2] = @backingInt(command);
     return bytes;
 }
 

@@ -6,7 +6,7 @@
 zig build checksum -- roms/smb.nes 6000
 ```
 
-The arguments are the ROM path, relative to the current directory, and the number of frames. `-Doptimize=ReleaseFast` shortens long runs and gives the same result.
+The arguments are the ROM path, relative to the current directory, and the number of frames. `-Doptimize=fast` shortens long runs and gives the same result.
 
 `src/frontend/checksum/frontend.zig` defines what is hashed and in which order. `src/smb_input_script.zig` defines the controller input. A change to either one, or to the sample rate in `src/frontend/checksum/main.zig`, can require new baseline values.
 

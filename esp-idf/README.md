@@ -11,7 +11,7 @@ mise trust esp-idf/mise.toml
 idf.py -C esp-idf build flash monitor
 ```
 
-`-DZIG_OPTIMIZE=Debug` selects another Zig optimize mode.
+`-DZIG_OPTIMIZE=debug` selects another Zig optimize mode.
 
 `idf.py -C esp-idf menuconfig` sets the pins of the SPI bus shared by the LCD, the SD card and the touch controller under "Nestalgie SPI bus", the SD card CS pin under "Nestalgie SD card", the touch CS pin, orientation and swipe sensitivities under "Nestalgie touch", the other LCD pins, the backlight pin, the SPI pixel clock, the band height and the first and last visible lines under "Nestalgie LCD", and the MAX98357A pins, the requested sample rate and the I2S buffer size and count under "Nestalgie audio". `main/Kconfig.projbuild` holds the defaults, and the values reach Zig as `CONFIG_NESTALGIE_*` through the cImport bundle.
 
@@ -94,7 +94,7 @@ esp-idf/profiler.py 30s --no-flash --folded /tmp/nestalgie.folded
 esp-idf/profiler.py --input esp-idf/build-profile/profile.log
 ```
 
-The script symbolizes addresses with the ELF and toolchain recorded in `build-profile/project_description.json`, and resolves ROM functions with the ROM ELF in `ESP_ROM_ELF_DIR`. Each capture is saved to `build-profile/profile.log`, which `--input` analyzes again. The report has functions by self and total samples, source lines and instructions by self samples. Inlined functions count as their own frames, so the lines and functions of the core show through the few physical functions that `ReleaseFast` leaves. Instruction addresses match `xtensa-esp32s3-elf-objdump -d build-profile/nestalgie.elf`. `--folded` writes stacks for `flamegraph.pl`, `inferno-flamegraph` or speedscope.
+The script symbolizes addresses with the ELF and toolchain recorded in `build-profile/project_description.json`, and resolves ROM functions with the ROM ELF in `ESP_ROM_ELF_DIR`. Each capture is saved to `build-profile/profile.log`, which `--input` analyzes again. The report has functions by self and total samples, source lines and instructions by self samples. Inlined functions count as their own frames, so the lines and functions of the core show through the few physical functions that `fast` leaves. Instruction addresses match `xtensa-esp32s3-elf-objdump -d build-profile/nestalgie.elf`. `--folded` writes stacks for `flamegraph.pl`, `inferno-flamegraph` or speedscope.
 
 `src/Profiler.zig` describes the sampling and the console format. `idf.py -B build-profile menuconfig` in this directory sets the sample rate, the backtrace depth and the batch size under "Nestalgie profiler".
 

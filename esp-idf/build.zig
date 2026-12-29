@@ -33,8 +33,6 @@ pub fn build(b: *std.Build) !void {
             .{ .name = "nestalgie", .module = nestalgie },
         },
     });
-    // `@cImport` is unsuitable here. When Zig reuses a cached `@cImport`, the library's cache manifest omits
-    // the bundle, and later sdkconfig changes leave the library stale.
     const idf_c = b.addTranslateC(.{
         .root_source_file = cimport_include.path(b, "zig_cimport_bundle.h"),
         .target = target,

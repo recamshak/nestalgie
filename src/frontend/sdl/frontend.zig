@@ -2,9 +2,7 @@ const std = @import("std");
 const nestalgie = @import("nestalgie");
 const Display = @import("./display.zig");
 const Audio = @import("./audio.zig");
-const c = @cImport({
-    @cInclude("SDL3/SDL.h");
-});
+const c = @import("sdl");
 
 const Self = @This();
 

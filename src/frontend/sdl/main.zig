@@ -3,9 +3,7 @@ const nestalgie = @import("nestalgie");
 const Display = @import("./display.zig");
 const Frontend = @import("./frontend.zig");
 const Audio = @import("./audio.zig");
-const c = @cImport({
-    @cInclude("SDL3/SDL.h");
-});
+const c = @import("sdl");
 
 const allocator = std.heap.c_allocator;
 var frontend: Frontend = .{};

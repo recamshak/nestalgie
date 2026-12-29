@@ -49,7 +49,7 @@ pub fn firstFile(allocator: std.mem.Allocator) ![]u8 {
 
 /// Implements `listFolder` of the frontend contract.
 pub fn listFolder(path: []const u8, listing: *nestalgie.FolderListing) !void {
-    const path_z = try listing.allocator.dupeZ(u8, path);
+    const path_z = try listing.allocator.dupeSentinel(u8, path, 0);
     defer listing.allocator.free(path_z);
     const sd_card: SdCard = try .mount();
     defer sd_card.unmount();
@@ -63,7 +63,7 @@ pub fn listFolder(path: []const u8, listing: *nestalgie.FolderListing) !void {
 
 /// Implements `readFile` of the frontend contract.
 pub fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]u8 {
-    const path_z = try allocator.dupeZ(u8, path);
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
     defer allocator.free(path_z);
     const sd_card: SdCard = try .mount();
     defer sd_card.unmount();

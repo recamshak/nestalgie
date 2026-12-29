@@ -9,12 +9,15 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
+    const sdl = b.addTranslateC(.{
+        .root_source_file = b.path("src/frontend/sdl/sdl.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    sdl.linkSystemLibrary("SDL3", .{});
+
     const exe = b.addExecutable(.{
         .name = "nestalgie",
-        // Zig's self-hosted ELF linker rejects the R_X86_64_PC64 relocations in
-        // the .sframe section of the system glibc crt1.o.
-        .use_llvm = true,
-        .use_lld = true,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/frontend/sdl/main.zig"),
             .target = target,
@@ -22,19 +25,17 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "nestalgie", .module = mod },
+                .{ .name = "sdl", .module = sdl.createModule() },
             },
         }),
     });
-    exe.root_module.linkSystemLibrary("SDL3", .{});
     b.installArtifact(exe);
 
     const run_step = b.step("run", "Run the app");
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const checksum_exe = b.addExecutable(.{
         .name = "nestalgie-checksum",
@@ -50,9 +51,7 @@ pub fn build(b: *std.Build) void {
     const checksum_step = b.step("checksum", "Print a checksum of the pixels and audio of a ROM");
     const checksum_cmd = b.addRunArtifact(checksum_exe);
     checksum_step.dependOn(&checksum_cmd.step);
-    if (b.args) |args| {
-        checksum_cmd.addArgs(args);
-    }
+    checksum_cmd.addPassthruArgs();
 
     // Xtensa (ESP32-S3) is not an upstream LLVM target. A 32-bit RISC-V target
     // stands in for it so that 32-bit `usize` and missing 64-bit atomics are
@@ -78,11 +77,7 @@ pub fn build(b: *std.Build) void {
     freestanding_step.dependOn(&freestanding_core.step);
 
     const mod_tests = b.addTest(.{ .root_module = mod });
-    const exe_tests = b.addTest(.{
-        .root_module = exe.root_module,
-        .use_llvm = true,
-        .use_lld = true,
-    });
+    const exe_tests = b.addTest(.{ .root_module = exe.root_module });
     const checksum_tests = b.addTest(.{ .root_module = checksum_exe.root_module });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);

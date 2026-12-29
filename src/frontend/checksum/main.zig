@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     nes.init(&frontend, try nestalgie.Cartridge.load(rom, &cartridge_memory), &audio);
     nes.run();
 
-    const report = try std.fmt.allocPrint(arena, "checksum {x:0>16}, {d} CPU cycles\n", .{ frontend.checksum(), nes.total_cpu_cycles });
+    const report = try arena.print("checksum {x:0>16}, {d} CPU cycles\n", .{ frontend.checksum(), nes.total_cpu_cycles });
     try std.Io.File.stdout().writeStreamingAll(init.io, report);
 }
 

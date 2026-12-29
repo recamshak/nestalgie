@@ -1,8 +1,6 @@
 const std = @import("std");
 const nestalgie = @import("nestalgie");
-const c = @cImport({
-    @cInclude("SDL3/SDL.h");
-});
+const c = @import("sdl");
 
 const Self = @This();
 
@@ -78,10 +76,10 @@ fn saveScreenshot(self: *Self) void {
     _ = c.SDL_GetCurrentTime(&now);
     const nanoseconds_per_second = 1_000_000_000;
     var filename_buffer: [64]u8 = undefined;
-    const filename = std.fmt.bufPrintZ(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{
+    const filename = std.fmt.bufPrintSentinel(&filename_buffer, "screenshot-{}.{d:0>6}.bmp", .{
         @divFloor(now, nanoseconds_per_second),
         @divFloor(@mod(now, nanoseconds_per_second), 1000),
-    }) catch unreachable;
+    }, 0) catch unreachable;
     const surface = c.SDL_CreateSurfaceFrom(width, height, c.SDL_PIXELFORMAT_XBGR8888, &self.screenshot_frame, width * 4);
     defer c.SDL_DestroySurface(surface);
     if (surface == null or !c.SDL_SaveBMP(surface, filename)) {

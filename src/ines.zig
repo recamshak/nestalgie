@@ -96,8 +96,10 @@ const test_chr_rom_len = 8 * 1024;
 
 /// Mapper 0x42 with vertical mirroring. PRG-ROM is filled with 1 and CHR-ROM with 2.
 fn buildImage() [16 + test_prg_rom_len + test_chr_rom_len]u8 {
-    const header = "NES\x1A".* ++ [_]u8{ 2, 1, 0x21, 0x40 } ++ [_]u8{0} ** 8;
-    return header ++ [_]u8{1} ** test_prg_rom_len ++ [_]u8{2} ** test_chr_rom_len;
+    const padding: [8]u8 = @splat(0);
+    const prg_rom: [test_prg_rom_len]u8 = @splat(1);
+    const chr_rom: [test_chr_rom_len]u8 = @splat(2);
+    return "NES\x1A".* ++ [_]u8{ 2, 1, 0x21, 0x40 } ++ padding ++ prg_rom ++ chr_rom;
 }
 
 test "a valid image is split into PRG-ROM, CHR-ROM, mapper number and mirroring" {

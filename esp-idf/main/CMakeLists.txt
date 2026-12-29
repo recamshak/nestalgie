@@ -12,7 +12,7 @@ endif()
 if(NOT DEFINED ENV{XTENSA_ZIG})
     message(FATAL_ERROR "XTENSA_ZIG must point to the Espressif-fork zig binary, see mise.toml")
 endif()
-set(ZIG_OPTIMIZE "ReleaseFast" CACHE STRING "Zig optimize mode of the frontend library")
+set(ZIG_OPTIMIZE "fast" CACHE STRING "Zig optimize mode of the frontend library")
 
 set(zig_package_dir "${CMAKE_SOURCE_DIR}")
 set(cimport_include_dir "${CMAKE_BINARY_DIR}/zig_cimport")
