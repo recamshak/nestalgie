@@ -616,6 +616,25 @@ test "enabling NMI twice during VBlank runs the NMI handler once" {
     try std.testing.expectEqual(1, system.nes.internal_ram[0]);
 }
 
+test "entering the handler of an NMI or of an IRQ takes 7 CPU cycles" {
+    const handler_address = 0xC200;
+    var rom = buildRom(0, 1, &.{0x58}); // CLI
+    test_harness.setNmiHandler(&rom, handler_address);
+    test_harness.setIrqHandler(&rom, handler_address);
+    for ([_]enum { nmi, irq }{ .nmi, .irq }) |interrupt| {
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
+        _ = system.nes.stepCpu();
+        switch (interrupt) {
+            .nmi => system.nes.cpu.set_nmi(1),
+            .irq => system.nes.cpu.set_irq(.mapper_irq, 1),
+        }
+
+        try std.testing.expectEqual(7, system.nes.stepCpu());
+        try std.testing.expectEqual(handler_address, system.nes.cpu.pc);
+    }
+}
+
 /// Runs the two instructions of `program` and returns the cycles they took, OAM DMA included.
 fn cyclesOfTwoInstructions(program: []const u8) !u32 {
     const rom = buildRom(0, 1, program);

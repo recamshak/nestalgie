@@ -72,6 +72,7 @@ pub const Status = struct {
 };
 
 pub const absolute_jmp_cycles = 3;
+const interrupt_entry_cycles = 7;
 pub const max_instruction_length = 3;
 
 /// Stands in for a `bool` in memory that is read for every CPU instruction. Zig 0.17 truncates a loaded `bool` to
@@ -610,14 +611,14 @@ pub fn Nes6502(comptime Bus: type) type {
 
         /// An NMI has priority over an IRQ.
         noinline fn enterInterrupt(self: *Self) u32 {
-            const vector: u16, const cycle_count: u32 = if (self.interrupt_requests.nmi == 1) .{ 0xFFFA, 5 } else .{ 0xFFFE, 7 };
+            const vector: u16 = if (self.interrupt_requests.nmi == 1) 0xFFFA else 0xFFFE;
             self.interrupt_requests.nmi = 0;
             self.jumps_to_itself = .clear;
             self.push_u16(self.pc);
             self.push_u8(@bitCast(self.status.pack()));
             self.status.interrupt_disable = 1;
             self.pc = self.read_u16(vector);
-            return cycle_count;
+            return interrupt_entry_cycles;
         }
 
         const op_nop: Operation = .nop;
