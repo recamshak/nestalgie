@@ -88,11 +88,14 @@ const VRAMADDR = packed struct(u16) {
 pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
 const first_vblank_scanline = 241;
+const pre_render_scanline = 261;
 /// Dot of a visible scanline by which `v` has moved to the next scanline.
 const scroll_update_dot = 257;
 /// Dot at which the sprite pattern fetches clock the scanline counter of MMC3. This holds when the background uses the
 /// pattern table at $0000 and the sprites use the one at $1000.
 const scanline_counter_dot = 260;
+/// Last dot of the pre-render scanline at which the PPU copies the vertical scroll from `t` to `v`.
+const scroll_reload_dot = 304;
 /// An instruction with absolute addressing accesses a PPU register in its fourth cycle. The CPU runs whole
 /// instructions, so an event in the middle of a scanline applies to those that start this many dots before it.
 const register_access_delay_dots = 3 * dots_per_cpu_cycle;
@@ -145,9 +148,9 @@ pub fn PPU(
         latch: u8 = 0,
         ppudata_read_latch: u8 = 0,
 
-        scanline: u16 = 261,
+        scanline: u16 = pre_render_scanline,
         odd_frame: bool = false,
-        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter } = .scanline_start,
+        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter, scroll_reload } = .scanline_start,
 
         /// One bit per background pixel of the scanline, most significant bit first, set where the pixel is opaque.
         /// It starts `x` pixels left of the scanline.
@@ -525,6 +528,10 @@ pub fn PPU(
                 },
                 .scanline_counter => {
                     if (self.renderingEnabled()) self.bus.clockScanlineCounter();
+                    return if (self.scanline == pre_render_scanline) self.stepToScrollReload() else self.finishRenderingScanline();
+                },
+                .scroll_reload => {
+                    if (self.renderingEnabled()) self.v = self.t;
                     return self.finishRenderingScanline();
                 },
             }
@@ -535,10 +542,15 @@ pub fn PPU(
             return .{ .end_dot = scanline_counter_dot, .completes = .nothing };
         }
 
+        fn stepToScrollReload(self: *Self) Step {
+            self.next_event = .scroll_reload;
+            return .{ .end_dot = scroll_reload_dot - register_access_delay_dots, .completes = .nothing };
+        }
+
         /// Completes a visible scanline or the pre-render scanline.
         fn finishRenderingScanline(self: *Self) Step {
             self.next_event = .scanline_start;
-            const is_pre_render = self.scanline == 261;
+            const is_pre_render = self.scanline == pre_render_scanline;
             const skips_last_dot = is_pre_render and self.odd_frame and self.renderingEnabled();
             self.scanline = if (is_pre_render) 0 else self.scanline + 1;
             return .{ .end_dot = dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), .completes = .scanline };
@@ -577,15 +589,14 @@ pub fn PPU(
                         self.odd_frame = !self.odd_frame;
                     }
                     self.scanline += 1;
-                    return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == 261) .frame else .scanline };
+                    return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == pre_render_scanline) .frame else .scanline };
                 },
                 // pre-render
-                261 => {
+                pre_render_scanline => {
                     self.status.vblank = 0;
                     self.status.sprite_0_hit = 0;
                     self.status.sprite_overflow = 0;
                     self.updateNmiLine();
-                    if (self.renderingEnabled()) self.v = self.t;
                     return self.stepToScanlineCounter();
                 },
                 else => unreachable,
@@ -715,9 +726,9 @@ fn TestSystem(comptime Frontend: type) type {
             }
         }
 
-        fn writeScrollX(self: *Self, x: u8) void {
+        fn writeScroll(self: *Self, x: u8, y: u8) void {
             self.ppu.write_u8(0x2005, x);
-            self.ppu.write_u8(0x2005, 0);
+            self.ppu.write_u8(0x2005, y);
         }
 
         fn writeVramAddress(self: *Self, address: u16) void {
@@ -912,7 +923,7 @@ test "a scroll written before the end of a visible scanline moves the whole next
     system.init();
     system.fillBackgroundTiles(10, 0, 1, 30);
     _ = system.startScanline(40);
-    system.writeScrollX(19);
+    system.writeScroll(19, 0);
     _ = system.renderFrame();
 
     const backdrop: [8]u8 = @splat(FramebufferSystem.backdrop_color);
@@ -922,13 +933,32 @@ test "a scroll written before the end of a visible scanline moves the whole next
     try std.testing.expectEqualSlices(u8, &(backdrop ++ background ++ backdrop), frame[41][53..77]);
 }
 
+test "rendering enabled during the pre-render scanline starts the frame at the scroll position" {
+    var system: FramebufferSystem = undefined;
+    system.init();
+    system.fillBackgroundTiles(0, 2, 32, 1);
+    const rendering_mask: u8 = @bitCast(system.ppu.mask);
+    system.ppu.write_u8(0x2001, 0);
+    _ = system.startScanline(260);
+    system.writeVramAddress(0x03E0);
+    system.writeScroll(0, 16);
+    _ = system.startScanline(261);
+    system.ppu.write_u8(0x2001, rendering_mask);
+    _ = system.renderFrame();
+
+    const frame = &system.frontend.frame;
+    try std.testing.expectEqual(FramebufferSystem.background_color, frame[0][0]);
+    try std.testing.expectEqual(FramebufferSystem.background_color, frame[7][0]);
+    try std.testing.expectEqual(FramebufferSystem.backdrop_color, frame[8][0]);
+}
+
 test "a coarse scroll written after the scroll update of a visible scanline skips the next scanline" {
     var system: FramebufferSystem = undefined;
     system.init();
     system.fillBackgroundTiles(10, 0, 1, 30);
     _ = system.startScanline(40);
     _ = system.ppu.progress(.draw);
-    system.writeScrollX(16);
+    system.writeScroll(16, 0);
     _ = system.renderFrame();
 
     const frame = &system.frontend.frame;
@@ -1031,8 +1061,7 @@ test "fine X scroll shifts the background left and shows the start of a 33rd til
     system.ppu.palette[3] = 0x03;
     @memset(system.bus.vram[0..32], gradient_tile);
     system.bus.vram[0x400] = FramebufferSystem.opaque_tile;
-    system.ppu.write_u8(0x2005, 3);
-    system.ppu.write_u8(0x2005, 0);
+    system.writeScroll(3, 0);
     _ = system.renderFrame();
 
     const scanline = &system.frontend.frame[0];
@@ -1051,8 +1080,7 @@ test "coarse X wraps into the tiles and attributes of the other nametable" {
         other_nametable[0x3C0] = 0b00_00_00_10;
         system.ppu.palette[9] = 0x16;
         system.ppu.write_u8(0x2000, base_nametable);
-        system.ppu.write_u8(0x2005, 30 * 8);
-        system.ppu.write_u8(0x2005, 0);
+        system.writeScroll(30 * 8, 0);
         _ = system.renderFrame();
 
         const scanline = &system.frontend.frame[0];
@@ -1086,8 +1114,7 @@ test "the masked left 8 pixels show the backdrop and are transparent to sprites"
         .enable_backgroud_rendering = true,
         .enable_sprite_rendering = true,
     }));
-    system.ppu.write_u8(0x2005, 3);
-    system.ppu.write_u8(0x2005, 0);
+    system.writeScroll(3, 0);
     system.fillBackgroundTiles(0, 5, 3, 1);
     system.setSprite(0, 4, 39, .{ .priority = 1 });
     _ = system.renderFrame();
@@ -1105,8 +1132,7 @@ fn renderBusyScene(system: anytype) void {
         .enable_backgroud_rendering = true,
         .enable_sprite_rendering = true,
     }));
-    system.ppu.write_u8(0x2005, 3);
-    system.ppu.write_u8(0x2005, 0);
+    system.writeScroll(3, 0);
     system.ppu.palette[5] = 0x16;
     system.bus.vram[0x3C0 + 9] = 0b01_01_01_01;
     system.fillBackgroundTiles(0, 3, 32, 2);
@@ -1236,8 +1262,7 @@ test "sprite 0 hit is set on the same scanline whether the frame is drawn or ski
         inline for (.{ &drawn, &skipped }) |system| {
             system.init();
             system.ppu.write_u8(0x2001, @bitCast(scene.mask));
-            system.ppu.write_u8(0x2005, scene.fine_x_scroll);
-            system.ppu.write_u8(0x2005, 0);
+            system.writeScroll(scene.fine_x_scroll, 0);
             system.fillBackgroundTiles(10, 5, 1, 1);
             system.fillBackgroundTiles(0, 3, 1, 1);
             system.fillBackgroundTiles(31, 5, 1, 1);
