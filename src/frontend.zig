@@ -31,6 +31,7 @@
 //! - `writeFile(*Frontend, path: []const u8, contents: []const u8) anyerror!void` creates a file and its missing parent
 //!   folders. It writes a temporary file and renames it to `path` once complete, so that an interrupted or failed write
 //!   leaves nothing at `path`. It fails if `path` already exists. The name of the temporary file does not end in `.sav`.
+//!   It returns `error.SdCardFull` if an SD card has no space left, which the menu reports in its own message.
 //!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");

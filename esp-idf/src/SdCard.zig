@@ -1,14 +1,15 @@
-//! Read-only FAT volume of an SD card on the shared SPI bus.
+//! FAT volume of an SD card on the shared SPI bus.
 //! FatFs mounts the first FAT partition of a card with an MBR, or a volume without a partition table. IDF builds FatFs without GPT
 //! support, so on a GPT card the disk driver of this file presents the first partition as the whole disk.
 //! Every operation mounts the card and unmounts it again. This leaves the SPI bus to the LCD and the touch controller, frees the
 //! memory of the file system, and picks up a card inserted later.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
-const gpt = @import("gpt.zig");
 const idf = @import("idf.zig");
+const partition_table = @import("partition_table.zig");
 const spi_bus = @import("spi_bus.zig");
 const c = idf.c;
+const SectorRange = partition_table.SectorRange;
 
 const SdCard = @This();
 
@@ -18,25 +19,32 @@ const drive_path = std.fmt.comptimePrint("{d}:", .{drive_number});
 /// Paths are UTF-8 with `CONFIG_FATFS_API_ENCODING_UTF_8`.
 pub const root_path = drive_path;
 
-const FatError = error{ NoFatVolume, FileNotFound, FatFsFailure };
+const temporary_file_suffix = ".tmp";
+
+const FatError = error{ NoFatVolume, FileNotFound, PathAlreadyExists, SdCardFull, FatFsFailure };
+
+const Access = enum { read_only, read_write };
 
 device: c.sdspi_dev_handle_t,
 
 /// The FatFs disk driver callbacks receive no context pointer.
 var card: idf.SdmmcCard = undefined;
 var first_sector: u32 = 0;
+/// Null while the card is mounted for reading.
+var writable_sectors: ?SectorRange = null;
+var transaction_failed = false;
 var volume: c.FATFS = .{};
 
 /// A card starts in SD mode, in which it can respond to the traffic of other devices, and leaves it when it is first mounted.
 /// This must run after `spi_bus.init` and before any other device uses the bus.
 pub fn enterSpiMode() !void {
-    const sd_card: SdCard = try .mount();
+    const sd_card: SdCard = try .mount(.read_only);
     sd_card.unmount();
 }
 
 /// Returns the path of the first file of the root folder, in directory order. The caller frees it.
 pub fn firstFile(allocator: std.mem.Allocator) ![]u8 {
-    const sd_card: SdCard = try .mount();
+    const sd_card: SdCard = try .mount(.read_only);
     defer sd_card.unmount();
     var folder: Folder = undefined;
     try folder.open(root_path);
@@ -51,7 +59,7 @@ pub fn firstFile(allocator: std.mem.Allocator) ![]u8 {
 pub fn listFolder(path: []const u8, listing: *nestalgie.FolderListing) !void {
     const path_z = try listing.allocator.dupeSentinel(u8, path, 0);
     defer listing.allocator.free(path_z);
-    const sd_card: SdCard = try .mount();
+    const sd_card: SdCard = try .mount(.read_only);
     defer sd_card.unmount();
     var folder: Folder = undefined;
     try folder.open(path_z);
@@ -65,7 +73,7 @@ pub fn listFolder(path: []const u8, listing: *nestalgie.FolderListing) !void {
 pub fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]u8 {
     const path_z = try allocator.dupeSentinel(u8, path, 0);
     defer allocator.free(path_z);
-    const sd_card: SdCard = try .mount();
+    const sd_card: SdCard = try .mount(.read_only);
     defer sd_card.unmount();
 
     // `f_open` allocates the sector buffer only when `buf` is null.
@@ -79,6 +87,53 @@ pub fn readFile(path: []const u8, allocator: std.mem.Allocator) ![]u8 {
     try checkFat(c.f_read(&file, contents.ptr, contents.len, &bytes_read));
     if (bytes_read != contents.len) return error.TruncatedFile;
     return contents;
+}
+
+/// Implements `writeFile` of the frontend contract. `allocator` holds the paths passed to FatFs.
+pub fn writeFile(path: []const u8, contents: []const u8, allocator: std.mem.Allocator) !void {
+    const path_z = try allocator.dupeSentinel(u8, path, 0);
+    defer allocator.free(path_z);
+    const temporary_path = try std.mem.concatWithSentinel(allocator, u8, &.{ path, temporary_file_suffix }, 0);
+    defer allocator.free(temporary_path);
+    const sd_card: SdCard = try .mount(.read_write);
+    defer sd_card.unmount();
+
+    try createParentFolders(path_z);
+    writeNewFile(temporary_path, contents) catch |err| {
+        _ = c.f_unlink(temporary_path);
+        return err;
+    };
+    checkFat(c.f_rename(temporary_path, path_z)) catch |err| {
+        // After a disk error, `path` can already refer to the clusters of the temporary file, which `f_unlink` would free.
+        if (err != error.FatFsFailure) _ = c.f_unlink(temporary_path);
+        return err;
+    };
+}
+
+/// `path` is unchanged on return.
+fn createParentFolders(path: [:0]u8) FatError!void {
+    var search_start = root_path.len + 1;
+    while (std.mem.findScalarPos(u8, path, search_start, '/')) |separator| : (search_start = separator + 1) {
+        path[separator] = 0;
+        defer path[separator] = '/';
+        checkFat(c.f_mkdir(path)) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
+    }
+}
+
+/// Replaces the file an interrupted write left at `path`.
+fn writeNewFile(path: [*:0]const u8, contents: []const u8) FatError!void {
+    var file: c.FIL = .{};
+    try checkFat(c.f_open(&file, path, c.FA_WRITE | c.FA_CREATE_ALWAYS));
+    var bytes_written: c.UINT = 0;
+    const write_result = c.f_write(&file, contents.ptr, contents.len, &bytes_written);
+    const close_result = c.f_close(&file);
+    try checkFat(write_result);
+    // FatFs reports a full volume only through the number of bytes.
+    if (bytes_written != contents.len) return error.SdCardFull;
+    try checkFat(close_result);
 }
 
 /// Must not move while open, because the names point into it.
@@ -109,7 +164,7 @@ const Folder = struct {
     }
 };
 
-fn mount() !SdCard {
+fn mount(access: Access) !SdCard {
     const device_config: c.sdspi_device_config_t = .{
         .host_id = spi_bus.host,
         .gpio_cs = c.CONFIG_NESTALGIE_SD_PIN_CS,
@@ -124,14 +179,23 @@ fn mount() !SdCard {
 
     const host = hostFor(device);
     try idf.check(c.sdmmc_card_init(&host, @ptrCast(&card)));
-    first_sector = try gpt.firstPartitionStart(Disk{}) orelse 0;
+    const gpt_partition = try partition_table.firstGptPartition(Disk{});
+    first_sector = if (gpt_partition) |partition| partition.first else 0;
+    writable_sectors = null;
 
     c.ff_diskio_register(drive_number, &disk_driver);
     errdefer c.ff_diskio_register(drive_number, null);
     errdefer _ = c.f_mount(null, drive_path, 0);
     const mount_now = 1;
     try checkFat(c.f_mount(&volume, drive_path, mount_now));
+    if (access == .read_write) writable_sectors = gpt_partition orelse try mountedMbrPartition();
     return .{ .device = device };
+}
+
+/// Returns the whole card if its volume is outside a partition.
+fn mountedMbrPartition() !SectorRange {
+    if (volume.volbase == 0) return .{ .first = 0, .count = std.math.maxInt(u32) };
+    return try partition_table.mbrPartitionAt(Disk{}, volume.volbase) orelse error.NoPartition;
 }
 
 /// Only logs a failure, because the result of the operation is still valid. The next mount fails if the card is still in use.
@@ -158,7 +222,7 @@ fn hostFor(device: c.sdspi_dev_handle_t) c.sdmmc_host_t {
         .current_limit = c.SDMMC_CURRENT_LIMIT_200MA,
         .init = c.sdspi_host_init,
         .set_card_clk = c.sdspi_host_set_card_clk,
-        .do_transaction = c.sdspi_host_do_transaction,
+        .do_transaction = doTransaction,
         .unnamed_0 = .{ .deinit_p = c.sdspi_host_remove_device },
         .io_int_enable = c.sdspi_host_io_int_enable,
         .io_int_wait = c.sdspi_host_io_int_wait,
@@ -169,11 +233,20 @@ fn hostFor(device: c.sdspi_dev_handle_t) c.sdmmc_host_t {
     };
 }
 
+fn doTransaction(slot: c_int, command: [*c]c.sdmmc_command_t) callconv(.c) c.esp_err_t {
+    const result = c.sdspi_host_do_transaction(slot, command);
+    if (result != c.ESP_OK) transaction_failed = true;
+    return result;
+}
+
 fn checkFat(result: c.FRESULT) FatError!void {
     switch (result) {
         c.FR_OK => {},
         c.FR_NO_FILESYSTEM => return error.NoFatVolume,
         c.FR_NO_FILE, c.FR_NO_PATH => return error.FileNotFound,
+        c.FR_EXIST => return error.PathAlreadyExists,
+        // The result of `f_open`, `f_mkdir` and `f_rename` when no cluster is free for a folder.
+        c.FR_DENIED => return error.SdCardFull,
         else => {
             std.log.err("FatFs error {d}", .{result});
             return error.FatFsFailure;
@@ -182,25 +255,26 @@ fn checkFat(result: c.FRESULT) FatError!void {
 }
 
 const Disk = struct {
-    pub fn readSector(_: Disk, index: u32, sector: *gpt.Sector) idf.Error!void {
+    pub fn readSector(_: Disk, index: u32, sector: *partition_table.Sector) idf.Error!void {
         try idf.check(c.sdmmc_read_sectors(@ptrCast(&card), sector, index, 1));
     }
 };
 
 comptime {
     // FatFs asks the driver for the sector size only when it is built for several sizes.
-    std.debug.assert(c.CONFIG_WL_SECTOR_SIZE == @sizeOf(gpt.Sector));
+    std.debug.assert(c.CONFIG_WL_SECTOR_SIZE == @sizeOf(partition_table.Sector));
 }
 
-/// `STA_PROTECT` makes FatFs refuse to write, so it never calls the missing `write` and `ioctl` callbacks.
 const disk_driver: c.ff_diskio_impl_t = .{
     .init = diskStatus,
     .status = diskStatus,
     .read = readDisk,
+    .write = writeDisk,
+    .ioctl = controlDisk,
 };
 
 fn diskStatus(_: u8) callconv(.c) c.DSTATUS {
-    return c.STA_PROTECT;
+    return if (writable_sectors == null) c.STA_PROTECT else 0;
 }
 
 fn readDisk(_: u8, buffer: [*c]u8, sector: u32, count: c_uint) callconv(.c) c.DRESULT {
@@ -209,4 +283,29 @@ fn readDisk(_: u8, buffer: [*c]u8, sector: u32, count: c_uint) callconv(.c) c.DR
         return c.RES_ERROR;
     };
     return c.RES_OK;
+}
+
+fn writeDisk(_: u8, buffer: [*c]const u8, sector: u32, count: c_uint) callconv(.c) c.DRESULT {
+    writeSectors(buffer, .{ .first = first_sector +| sector, .count = count }) catch |err| {
+        std.log.err("cannot write {d} sectors at {d}: {t}", .{ count, sector, err });
+        return c.RES_ERROR;
+    };
+    return c.RES_OK;
+}
+
+fn writeSectors(buffer: [*c]const u8, sectors: SectorRange) !void {
+    const writable = writable_sectors orelse return error.WriteProtected;
+    if (!writable.contains(sectors)) return error.OutsidePartition;
+    transaction_failed = false;
+    try idf.check(c.sdmmc_write_sectors(@ptrCast(&card), buffer, sectors.first, sectors.count));
+    // `sdmmc_write_sectors` returns `ESP_OK` for a failed write of several sectors if the card then reports how many it wrote.
+    if (transaction_failed) return error.IncompleteWrite;
+}
+
+fn controlDisk(_: u8, command: u8, _: ?*anyopaque) callconv(.c) c.DRESULT {
+    return switch (command) {
+        // `sdmmc_write_sectors` returns once the card has stored the sectors.
+        c.CTRL_SYNC => c.RES_OK,
+        else => c.RES_PARERR,
+    };
 }

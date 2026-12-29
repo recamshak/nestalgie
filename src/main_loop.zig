@@ -208,7 +208,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         fn runSaveFrame(self: *Self) void {
             const number = self.saveGame() catch |err| {
                 std.log.warn("cannot save '{s}': {t}", .{ self.rom_path, err });
-                return self.menu.showSaveError();
+                return self.menu.showSaveError(err);
             };
             self.menu.showSaved(std.fs.path.stem(self.rom_path), number);
         }
@@ -292,7 +292,7 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         folders: []const Folder,
         /// Owned by `std.testing.allocator`.
         written_files: std.ArrayList(WrittenFile) = .empty,
-        writes_fail: bool = false,
+        write_error: ?anyerror = null,
         /// Null while no controller is connected.
         controller1: ?Controller.Status = .{},
         frames_left: usize = 0,
@@ -375,7 +375,7 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         }
 
         pub fn writeFile(self: *Self, path: []const u8, contents: []const u8) anyerror!void {
-            if (self.writes_fail) return error.NoSpaceLeft;
+            if (self.write_error) |err| return err;
             const allocator = std.testing.allocator;
             const path_copy = try allocator.dupe(u8, path);
             errdefer allocator.free(path_copy);
@@ -1245,10 +1245,15 @@ test "a failed write shows an error, and the game resumes" {
     system.press(.{ .a = 1 });
     system.press(select_start);
 
-    system.frontend.writes_fail = true;
-    system.press(select);
-    system.hold(.{}, 1);
-    try system.expectLine(27, "Cannot save");
+    for ([_]struct { anyerror, []const u8 }{
+        .{ error.AccessDenied, "Cannot save" },
+        .{ error.SdCardFull, "SD card full" },
+    }) |case| {
+        system.frontend.write_error, const message = case;
+        system.press(select);
+        system.hold(.{}, 1);
+        try system.expectLine(27, message);
+    }
     try system.expectWrittenFiles(&.{});
 
     const cycles_before_resume = system.main_loop.nes.total_cpu_cycles;

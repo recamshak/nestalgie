@@ -1,5 +1,5 @@
 //! Draws the picture on the ST7789 LCD, plays the audio on the MAX98357A, applies and saves the touch
-//! controls, reads the pad and the SD card, and logs the emulation speed.
+//! controls, reads the pad, accesses the SD card, and logs the emulation speed.
 //! Audio pacing sets the emulation speed.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -15,6 +15,7 @@ const Settings = @import("Settings.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
 const Touch = @import("Touch.zig");
 const level_store = @import("level_store.zig");
+const psram = @import("psram.zig");
 const rgb565 = @import("rgb565.zig");
 
 const Self = @This();
@@ -122,15 +123,32 @@ pub fn presentFrame(self: *Self) void {
 }
 
 pub fn listFolder(_: *Self, path: []const u8, listing: *nestalgie.FolderListing) anyerror!void {
+    const start_us = idf.c.esp_timer_get_time();
+    defer logFileOperation("listing", path, start_us);
     return SdCard.listFolder(path, listing);
 }
 
 pub fn readFile(_: *Self, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
+    const start_us = idf.c.esp_timer_get_time();
+    defer logFileOperation("reading", path, start_us);
     return SdCard.readFile(path, allocator);
 }
 
-pub fn writeFile(_: *Self, _: []const u8, _: []const u8) anyerror!void {
-    return error.ReadOnlySdCard;
+pub fn writeFile(_: *Self, path: []const u8, contents: []const u8) anyerror!void {
+    const start_us = idf.c.esp_timer_get_time();
+    defer logFileOperation("writing", path, start_us);
+    return SdCard.writeFile(path, contents, psram.allocator);
+}
+
+/// The memory values are the lowest since boot. The path comes last because `idf.log` cuts off long messages.
+fn logFileOperation(operation: []const u8, path: []const u8, start_us: i64) void {
+    std.log.info("{d} ms, at least {d} bytes of internal heap and {d} bytes of stack free, {s} {s}", .{
+        @divTrunc(idf.c.esp_timer_get_time() - start_us, std.time.us_per_ms),
+        idf.c.heap_caps_get_minimum_free_size(idf.c.MALLOC_CAP_INTERNAL),
+        idf.c.uxTaskGetStackHighWaterMark(null),
+        operation,
+        path,
+    });
 }
 
 fn framesPerSecond(frames: u32, elapsed_us: i64) f32 {

@@ -121,8 +121,8 @@ pub fn showSaved(self: *Menu, game_name: []const u8, number: u32) void {
     self.message = .{ .text = text, .suffix = suffix };
 }
 
-pub fn showSaveError(self: *Menu) void {
-    self.message = .{ .text = "Cannot save" };
+pub fn showSaveError(self: *Menu, err: anyerror) void {
+    self.message = .{ .text = if (err == error.SdCardFull) "SD card full" else "Cannot save" };
 }
 
 /// Shows why a game or a save cannot be started.
