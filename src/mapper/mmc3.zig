@@ -2,10 +2,9 @@
 const std = @import("std");
 const PpuMemory = @import("ppu_memory.zig").PpuMemory;
 const prg_memory = @import("prg_memory.zig");
+const PrgRam = prg_memory.PrgRam;
 const PrgWindows = prg_memory.PrgWindows;
 const prgRomWindow = prg_memory.prgRomWindow;
-
-pub const PrgRam = [prg_memory.prg_window_size]u8;
 
 const BankSelect = packed struct(u8) {
     register: u3 = 0,
@@ -61,10 +60,6 @@ pub const MMC3 = struct {
             0xE001 => self.scanline_counter.irq_enabled = true,
             else => {},
         }
-    }
-
-    pub fn writePrgRam(self: *MMC3, address: u16, value: u8) void {
-        self.prg_ram[address % self.prg_ram.len] = value;
     }
 
     fn mapBanks(self: *const MMC3, prg_windows: *PrgWindows, ppu_memory: *PpuMemory) void {

@@ -1,6 +1,9 @@
 pub const prg_window_size = 8 * 1024;
 pub const prg_windows_start = 0x6000;
 
+/// Fills the window at $6000.
+pub const PrgRam = [prg_window_size]u8;
+
 pub const PrgWindow = *const [prg_window_size]u8;
 
 /// Memory currently mapped at $6000, $8000, $A000, $C000 and $E000.

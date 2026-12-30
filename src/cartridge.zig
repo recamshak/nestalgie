@@ -4,10 +4,10 @@ const UXROM = @import("mapper/uxrom.zig").UXROM;
 const CNROM = @import("mapper/cnrom.zig").CNROM;
 const AXROM = @import("mapper/axrom.zig").AXROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
-const PrgRam = @import("mapper/mmc3.zig").PrgRam;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
+const PrgRam = prg_memory.PrgRam;
 const PrgWindow = prg_memory.PrgWindow;
 const PrgWindows = prg_memory.PrgWindows;
 const INes = @import("ines.zig");
@@ -24,6 +24,7 @@ pub const Cartridge = struct {
     /// Pattern tables and nametables as currently mapped. Only a mapper register write changes the mapping.
     ppu_memory: PpuMemory,
 
+    /// A mapper with PRG-RAM has the field `prg_ram`, and maps it at $6000 in `prgWindows`.
     const Mapper = union(enum) {
         nrom: NROM,
         uxrom: UXROM,
@@ -62,12 +63,16 @@ pub const Cartridge = struct {
         }
     }
 
-    /// Writes to $6000-$7FFF.
+    /// Writes to $6000-$7FFF. Ignored when the cartridge has no PRG-RAM.
     pub fn writePrgRam(self: *Cartridge, address: u16, value: u8) void {
-        switch (self.mapper) {
-            .mmc3 => |*mmc3| mmc3.writePrgRam(address, value),
-            .nrom, .uxrom, .cnrom, .axrom => {},
-        }
+        if (self.prgRam()) |prg_ram| prg_ram[address % prg_ram.len] = value;
+    }
+
+    /// Null when the cartridge has no PRG-RAM.
+    fn prgRam(self: *const Cartridge) ?*PrgRam {
+        return switch (self.mapper) {
+            inline else => |*mapper| if (@hasField(@TypeOf(mapper.*), "prg_ram")) mapper.prg_ram else null,
+        };
     }
 
     /// Leaves out the memories. The state of every mapper takes the same number of bytes.
@@ -100,20 +105,14 @@ pub const Cartridge = struct {
     pub fn transferMemories(self: *Cartridge, stream: anytype) void {
         stream.memory(self.ppu_memory.vram);
         if (self.ppu_memory.chrRam()) |chr_ram| stream.memory(chr_ram) else stream.skip(ppu_memory.chr_size);
-        switch (self.mapper) {
-            .mmc3 => |*mmc3| stream.memory(mmc3.prg_ram),
-            .nrom, .uxrom, .cnrom, .axrom => stream.skip(@sizeOf(PrgRam)),
-        }
+        if (self.prgRam()) |prg_ram| stream.memory(prg_ram) else stream.skip(@sizeOf(PrgRam));
     }
 
     /// Clears the memories that the cartridge has.
     pub fn clearMemories(self: *Cartridge) void {
         @memset(self.ppu_memory.vram, 0);
         if (self.ppu_memory.chrRam()) |chr_ram| @memset(chr_ram, 0);
-        switch (self.mapper) {
-            .mmc3 => |*mmc3| @memset(mmc3.prg_ram, 0),
-            .nrom, .uxrom, .cnrom, .axrom => {},
-        }
+        if (self.prgRam()) |prg_ram| @memset(prg_ram, 0);
     }
 
     /// The PPU calls this once per scanline that fetches patterns.
