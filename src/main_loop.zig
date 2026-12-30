@@ -50,7 +50,7 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         /// Initializes in place because the game keeps pointers into `self`. `allocator` holds the file
         /// names and the ROM, or two ROMs while a game replaces another or while the saves of a game are opened. It also
-        /// holds the displayed save, or a save and its screenshot while they are written. Call `openMenu` or `startGame` before `run`.
+        /// holds the displayed save, or a save and its screenshot while they are written. Call `openMenu`, `openMenuAt` or `startGame` before `run`.
         pub fn init(self: *Self, frontend: *Frontend, allocator: std.mem.Allocator, folder: Menu.Folder, audio: AudioOutput(Frontend)) void {
             self.* = .{
                 .frontend = frontend,
@@ -69,7 +69,18 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         /// A running game is frozen and highlighted in the menu.
         pub fn openMenu(self: *Self) void {
-            self.menu.open(self.frontend, if (self.isGameLoaded()) self.rom_path else null);
+            self.menu.open(self.frontend, .{
+                .highlighted_game_path = if (self.isGameLoaded()) self.rom_path else null,
+                .is_game_loaded = self.isGameLoaded(),
+            });
+            self.switchTo(.menu);
+        }
+
+        /// Highlights a game that is not running, for example the last one that `Frontend.gameLoaded` received before a
+        /// restart. Call it before `run` instead of `openMenu`.
+        pub fn openMenuAt(self: *Self, game_path: []const u8) void {
+            std.debug.assert(!self.isGameLoaded());
+            self.menu.open(self.frontend, .{ .highlighted_game_path = game_path, .is_game_loaded = false });
             self.switchTo(.menu);
         }
 
@@ -120,6 +131,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             self.rom = rom;
             self.rom_path = rom_path;
             self.switchTo(.game);
+            if (@hasDecl(Frontend, "gameLoaded")) self.frontend.gameLoaded(rom_path);
         }
 
         /// Runs until the frontend stops it. `Frontend.swapAudioBuffer` paces both the menu and the game.
@@ -317,6 +329,8 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         written_files: std.ArrayList(WrittenFile) = .empty,
         write_error: ?anyerror = null,
         delete_error: ?anyerror = null,
+        /// Owned by `std.testing.allocator`.
+        last_loaded_game: ?[]const u8 = null,
         /// Null while no controller is connected.
         controller1: ?Controller.Status = .{},
         frames_left: usize = 0,
@@ -333,6 +347,7 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
                 std.testing.allocator.free(file.contents);
             }
             self.written_files.deinit(std.testing.allocator);
+            if (self.last_loaded_game) |path| std.testing.allocator.free(path);
         }
 
         pub fn beginScanline(self: *Self, y: u8) *[256]u8 {
@@ -408,6 +423,11 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
             try self.written_files.append(allocator, .{ .path = path_copy, .contents = contents_copy });
         }
 
+        pub fn gameLoaded(self: *Self, path: []const u8) void {
+            if (self.last_loaded_game) |previous| std.testing.allocator.free(previous);
+            self.last_loaded_game = std.testing.allocator.dupe(u8, path) catch unreachable;
+        }
+
         /// Only finds written files.
         pub fn deleteFile(self: *Self, path: []const u8) anyerror!void {
             if (self.delete_error) |err| return err;
@@ -475,11 +495,22 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
 
         /// Keeps the files.
         fn restart(self: *Self) void {
+            self.restartWithoutMenu();
+            self.main_loop.openMenu();
+            self.hold(.{}, 1);
+        }
+
+        /// Keeps the files.
+        fn restartAtLastLoadedGame(self: *Self) void {
+            self.restartWithoutMenu();
+            self.main_loop.openMenuAt(self.frontend.last_loaded_game.?);
+            self.hold(.{}, 1);
+        }
+
+        fn restartWithoutMenu(self: *Self) void {
             self.main_loop.deinit();
             self.frontend.filling_buffer_index = 0;
             self.initMainLoop();
-            self.main_loop.openMenu();
-            self.hold(.{}, 1);
         }
 
         fn expectWrittenFiles(self: *const Self, paths: []const []const u8) !void {
@@ -1024,6 +1055,57 @@ test "Select+Start highlights the running game in its folder, and resumes it fro
     try std.testing.expectEqual(.game, system.main_loop.screen);
     system.press(select_start);
     try system.expectSelected(25, "27");
+}
+
+test "after a restart, the menu can highlight the last game that was loaded, from its ROM or from a save" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    const unsupported = buildRom(255, 1, &.{});
+    var system: TestSystem = undefined;
+    system.openMenuWithFolders(&.{
+        .{ .path = "games" },
+        .{ .path = "games/a", .files = &.{
+            .{ .name = "1.nes", .contents = &rom },
+            .{ .name = "2.nes", .contents = &rom },
+            .{ .name = "3.nes", .contents = &unsupported },
+        } },
+    });
+    defer system.deinit();
+    system.press(.{ .a = 1 });
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(select);
+    system.press(.{ .down = 1 });
+    system.press(.{ .a = 1 });
+    try system.expectLine(27, "Unsupported mapper");
+
+    system.restartAtLastLoadedGame();
+    try system.expectLine(0, "a");
+    try system.expectSelected(3, "2");
+    try system.expectLine(26, "Start:saves");
+    try system.expectLine(27, "A: start  B: up  L/R: page");
+
+    system.press(.{ .up = 1 });
+    system.press(.{ .a = 1 });
+    system.press(select_start);
+    system.press(.{ .down = 1 });
+    system.openSaves();
+    system.press(.{ .a = 1 });
+    system.restartAtLastLoadedGame();
+    try system.expectSelected(3, "2");
+}
+
+test "the menu opens in the starting folder if the folder of the last loaded game cannot be read" {
+    var system: TestSystem = undefined;
+    system.init(&.{ .{ .path = "games", .files = &.{.{ .name = "a.nes" }} }, .{ .path = "games/unreadable", .files = null } });
+    defer system.deinit();
+
+    for ([_][]const u8{ "games/missing/a.nes", "games/unreadable/a.nes" }) |path| {
+        system.main_loop.openMenuAt(path);
+        system.hold(.{}, 1);
+        try system.expectLine(0, "My games");
+        try system.expectSelected(2, "unreadable/");
+    }
 }
 
 test "the menu opens in the starting folder if the running game is outside it" {

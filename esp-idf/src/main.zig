@@ -9,7 +9,9 @@ const Levels = @import("levels.zig").Levels;
 const Pad = @import("Pad.zig");
 const Profiler = @import("Profiler.zig");
 const SdCard = @import("SdCard.zig");
+const last_game_store = @import("last_game_store.zig");
 const level_store = @import("level_store.zig");
+const nvs = @import("nvs.zig");
 const psram = @import("psram.zig");
 const spi_bus = @import("spi_bus.zig");
 
@@ -25,6 +27,7 @@ const emulator_priority = 2;
 const sd_card_retry_ticks = idf.c.CONFIG_FREERTOS_HZ;
 
 export fn app_main() void {
+    nvs.init() catch |err| std.log.err("cannot use the NVS partition: {t}", .{err});
     const levels: Levels = level_store.load() catch |err| defaults: {
         std.log.err("cannot load the saved brightness and volume: {t}", .{err});
         break :defaults .{};
@@ -36,7 +39,7 @@ export fn app_main() void {
     SdCard.enterSpiMode() catch |err| std.log.warn("cannot mount the SD card at startup: {t}", .{err});
     frontend = Frontend.init(levels) catch |err| std.debug.panic("cannot start the frontend: {t}", .{err});
     main_loop.init(&frontend, psram.allocator, .{ .path = SdCard.root_path, .name = "SD card" }, .init(&frontend, frontend.audio.sample_rate, &frontend.audio.buffer));
-    main_loop.openMenu();
+    openMenuAtLastGame();
     if (Profiler.enabled) Profiler.start() catch |err| std.debug.panic("cannot start the profiler: {t}", .{err});
     Pad.start() catch |err| std.log.err("cannot start Bluetooth, so no game can be started from the menu: {t}", .{err});
     idf.c.vTaskPrioritySet(null, emulator_priority);
@@ -46,6 +49,16 @@ export fn app_main() void {
     });
     frontend.start() catch |err| std.debug.panic("cannot start the audio: {t}", .{err});
     main_loop.run();
+}
+
+fn openMenuAtLastGame() void {
+    const last_game = last_game_store.load(psram.allocator) catch |err| none: {
+        std.log.err("cannot load the path of the last game: {t}", .{err});
+        break :none null;
+    };
+    const path = last_game orelse return main_loop.openMenu();
+    defer psram.allocator.free(path);
+    main_loop.openMenuAt(path);
 }
 
 fn waitForFirstRom() []const u8 {

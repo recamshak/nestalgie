@@ -35,6 +35,9 @@
 //! - `deleteFile(*Frontend, path: []const u8) anyerror!void` deletes a file. It keeps every other complete file intact and
 //!   returns `error.FileNotFound` if the file does not exist.
 //!
+//! Such a frontend can also declare `pub fn gameLoaded(*Frontend, path: []const u8) void`. It runs after each game that
+//! `MainLoop` loads, from its ROM or from a save. `path` is the path of the ROM and is only valid during the call.
+//!
 //! `Color` is any type chosen by the frontend. It is inferred from `beginScanline`.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -166,6 +169,9 @@ pub fn assertAccessesFiles(comptime Frontend: type) void {
     expectFn(Frontend, "readFile", fn (*Frontend, []const u8, Allocator) anyerror![]u8, "fn readFile(*Frontend, path: []const u8, allocator: Allocator) anyerror![]u8");
     expectFn(Frontend, "writeFile", fn (*Frontend, []const u8, []const u8) anyerror!void, "fn writeFile(*Frontend, path: []const u8, contents: []const u8) anyerror!void");
     expectFn(Frontend, "deleteFile", fn (*Frontend, []const u8) anyerror!void, "fn deleteFile(*Frontend, path: []const u8) anyerror!void");
+    if (@hasDecl(Frontend, "gameLoaded")) {
+        expectFn(Frontend, "gameLoaded", fn (*Frontend, []const u8) void, "fn gameLoaded(*Frontend, path: []const u8) void");
+    }
 }
 
 fn expectFn(comptime Frontend: type, comptime name: []const u8, comptime Expected: type, comptime signature: []const u8) void {

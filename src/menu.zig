@@ -72,15 +72,24 @@ pub fn currentPath(self: *const Menu) []const u8 {
     return if (self.inSubfolder()) self.subfolder_path.items else self.starting_folder.path;
 }
 
-/// Highlights the current game. Shows the starting folder without a current game, or if the game is outside that folder.
-pub fn open(self: *Menu, frontend: anytype, current_game_path: ?[]const u8) void {
+const OpenOptions = struct {
+    highlighted_game_path: ?[]const u8,
+    is_game_loaded: bool,
+};
+
+/// Shows the starting folder without a game to highlight, or if the folder of the game is outside it or cannot be read.
+pub fn open(self: *Menu, frontend: anytype, options: OpenOptions) void {
     self.subfolder_path.clearRetainingCapacity();
-    self.is_game_loaded = current_game_path != null;
-    if (current_game_path) |path| self.enterFolderOf(path) catch |err| {
+    self.is_game_loaded = options.is_game_loaded;
+    if (options.highlighted_game_path) |path| self.enterFolderOf(path) catch |err| {
         std.log.warn("cannot open the folder of '{s}': {t}", .{ path, err });
     };
     self.load(frontend);
-    if (current_game_path) |path| self.selectGame(path);
+    if (self.folder_failed and self.inSubfolder()) {
+        self.subfolder_path.clearRetainingCapacity();
+        self.load(frontend);
+    }
+    if (options.highlighted_game_path) |path| self.selectGame(path);
 }
 
 fn enterFolderOf(self: *Menu, game_path: []const u8) !void {

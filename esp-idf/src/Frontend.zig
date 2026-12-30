@@ -14,6 +14,7 @@ const SdCard = @import("SdCard.zig");
 const Settings = @import("Settings.zig");
 const SkipPolicy = @import("SkipPolicy.zig");
 const Touch = @import("Touch.zig");
+const last_game_store = @import("last_game_store.zig");
 const level_store = @import("level_store.zig");
 const psram = @import("psram.zig");
 const rgb565 = @import("rgb565.zig");
@@ -144,6 +145,10 @@ pub fn deleteFile(_: *Self, path: []const u8) anyerror!void {
     const start_us = idf.c.esp_timer_get_time();
     defer logFileOperation("deleting", path, start_us);
     return SdCard.deleteFile(path, psram.allocator);
+}
+
+pub fn gameLoaded(_: *Self, path: []const u8) void {
+    last_game_store.save(path) catch |err| std.log.err("cannot store the path of the last game: {t}", .{err});
 }
 
 /// The memory values are the lowest since boot. The path comes last because `idf.log` cuts off long messages.
