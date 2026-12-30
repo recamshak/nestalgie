@@ -138,22 +138,31 @@ fn rejectSave(self: *SaveBrowser, err: anyerror) void {
 }
 
 pub fn draw(self: *const SaveBrowser, frontend: anytype, controller_connected: bool, is_game_loaded: bool) void {
-    var top_buffer: [text_grid.line_length]u8 = undefined;
-    const top_text = std.fmt.bufPrint(&top_buffer, "{d}/{d}{s}", .{
-        self.displayed + 1,
-        self.numbers.items.len,
-        if (self.is_confirming_deletion) "" else "  Sel:delete",
-    }) catch unreachable;
+    var position_buffer: [text_grid.line_length]u8 = undefined;
+    const position = std.fmt.bufPrint(&position_buffer, "{d}/{d}", .{ self.displayed + 1, self.numbers.items.len }) catch unreachable;
     screenshot_view.draw(frontend, self.screenshot, &.{
-        .{ .line = 0, .chars = top_text },
-        .{ .line = text_grid.bottom_line, .chars = self.bottomText(controller_connected, is_game_loaded) },
+        .{ .line = 0, .chars = position },
+        .{
+            .line = 0,
+            .column = position.len,
+            .chars = if (self.is_confirming_deletion) "" else "  Sel:delete",
+            .color = text_grid.hint_color,
+        },
+        self.bottomText(controller_connected, is_game_loaded),
     });
 }
 
-fn bottomText(self: *const SaveBrowser, controller_connected: bool, is_game_loaded: bool) []const u8 {
-    if (!controller_connected) return "No controller connected";
+fn bottomText(self: *const SaveBrowser, controller_connected: bool, is_game_loaded: bool) screenshot_view.OverlaidText {
+    const line = text_grid.bottom_line;
+    if (!controller_connected) return .{ .line = line, .chars = "No controller connected" };
+    if (!self.is_confirming_deletion) {
+        if (self.failure_message) |message| return .{ .line = line, .chars = message };
+        if (self.save_error) |err| return .{ .line = line, .chars = startErrorMessage(err) };
+    }
+    return .{ .line = line, .chars = self.hints(is_game_loaded), .color = text_grid.hint_color };
+}
+
+fn hints(self: *const SaveBrowser, is_game_loaded: bool) []const u8 {
     if (self.is_confirming_deletion) return "Delete this save?  A:yes B:no";
-    if (self.failure_message) |message| return message;
-    if (self.save_error) |err| return startErrorMessage(err);
     return if (is_game_loaded) "A:load B:back Sel+Start:resume" else "A: load  B: back  U/D: browse";
 }

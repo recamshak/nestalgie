@@ -11,6 +11,10 @@ pub const bottom_line = line_count - 1;
 /// NES color indices.
 pub const black = 0x0F;
 pub const white = 0x30;
+pub const light_red = 0x26;
+
+/// Color of the button hints on every screen.
+pub const hint_color = light_red;
 
 /// Draws one row of pixels of the printable `chars` from the left margin. Pixels outside their cells keep their color.
 pub fn drawGlyphRow(pixels: anytype, chars: []const u8, glyph_row: usize, ink: anytype, paper: @TypeOf(ink)) void {

@@ -15,7 +15,8 @@ const title_line = 0;
 const first_entry_line = 2;
 const bottom_line = text_grid.bottom_line;
 const save_hint_line = bottom_line - 1;
-const page_size = save_hint_line - first_entry_line;
+const separator_line = save_hint_line - 1;
+const page_size = separator_line - first_entry_line;
 /// A UTF-8 character takes up to 4 bytes.
 const max_line_bytes = 4 * line_length;
 
@@ -291,13 +292,15 @@ const Line = struct {
     /// Follows the text, which is cut off to leave room for it.
     suffix: []const u8 = "",
     highlighted: bool = false,
+    /// NES color index of the text, or of the background of a highlighted line.
+    color: u8 = text_grid.white,
 };
 
 fn line(self: *const Menu, index: usize, controller_connected: bool) Line {
     const count = self.entryCount();
     return switch (index) {
         title_line => .{ .text = self.title() },
-        first_entry_line...save_hint_line - 1 => {
+        first_entry_line...separator_line - 1 => {
             const row = index - first_entry_line;
             const entry_index = self.first_visible + row;
             if (entry_index < count) {
@@ -310,9 +313,9 @@ fn line(self: *const Menu, index: usize, controller_connected: bool) Line {
             if (row == 0 and !self.folder_failed) return .{ .text = "No .nes files in this folder" };
             return .{};
         },
-        save_hint_line => .{ .text = self.saveHints() },
+        save_hint_line => .{ .text = self.saveHints(), .color = text_grid.hint_color },
         bottom_line => if (controller_connected)
-            self.message orelse .{ .text = self.hints() }
+            self.message orelse .{ .text = self.hints(), .color = text_grid.hint_color }
         else
             .{ .text = "No controller connected" },
         else => .{},
@@ -350,16 +353,14 @@ pub fn draw(self: *const Menu, frontend: anytype, controller_connected: bool) vo
     for (0..text_grid.line_count) |index| {
         const content = self.line(index, controller_connected);
         const chars = printable(content.text, content.suffix);
-        const colors = if (content.highlighted)
-            .{ frontend.palette[text_grid.white], background }
-        else
-            .{ background, frontend.palette[text_grid.white] };
+        const color = frontend.palette[content.color];
+        const ink, const paper = if (content.highlighted) .{ background, color } else .{ color, background };
         for (0..font.glyph_size) |glyph_row| {
             const y: u8 = @intCast(text_grid.margin + index * font.glyph_size + glyph_row);
             if (!visible.contains(y)) continue;
             const pixels = frontend.beginScanline(y);
             @memset(pixels, background);
-            text_grid.drawGlyphRow(pixels, &chars, glyph_row, colors[1], colors[0]);
+            text_grid.drawGlyphRow(pixels, &chars, glyph_row, ink, paper);
             frontend.endScanline(y);
         }
     }

@@ -263,6 +263,7 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
 
         const black = 0x0F;
         const white = 0x30;
+        const light_red = 0x26;
 
         const File = struct {
             name: []const u8,
@@ -504,12 +505,12 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
         fn line(self: *Self, index: usize) !Line {
             const top = 8 + index * 8;
             const highlighted = self.frontend.picture[top + 7][8 + 29 * 8 + 7] == SystemFrontend.white;
-            const ink: u8 = if (highlighted) SystemFrontend.black else SystemFrontend.white;
+            const paper: u8 = if (highlighted) SystemFrontend.white else SystemFrontend.black;
             for (&self.line_buffer, 0..) |*char, column| {
                 var glyph: font.Glyph = @splat(0);
                 for (&glyph, 0..) |*bits, y| {
                     for (self.frontend.picture[top + y][8 + column * 8 ..][0..8], 0..) |pixel, x| {
-                        if (pixel == ink) bits.* |= @as(u8, 1) << @intCast(x);
+                        if (pixel != paper) bits.* |= @as(u8, 1) << @intCast(x);
                     }
                 }
                 char.* = for (' '..'~' + 1) |candidate| {
@@ -524,23 +525,28 @@ fn TestSystemWith(comptime SystemFrontend: type) type {
         }
 
         fn expectBrowser(self: *const Self, screenshot: ?*const save_file.Screenshot, position: []const u8, bottom_text: []const u8) !void {
-            var top_text_buffer: [30]u8 = undefined;
-            const top_text = try std.fmt.bufPrint(&top_text_buffer, "{s}  Sel:delete", .{position});
-            try self.expectOverlaidScreenshot(screenshot, top_text, bottom_text);
+            const shows_hints = std.mem.eql(u8, bottom_text, browser_hints) or std.mem.eql(u8, bottom_text, browser_hints_in_game);
+            try self.expectOverlaidScreenshot(screenshot, &.{
+                .{ .line = 0, .chars = position, .color = SystemFrontend.white },
+                .{ .line = 0, .column = position.len, .chars = "  Sel:delete", .color = SystemFrontend.light_red },
+                .{ .line = 27, .chars = bottom_text, .color = if (shows_hints) SystemFrontend.light_red else SystemFrontend.white },
+            });
         }
 
         fn expectDeleteConfirmation(self: *const Self, screenshot: ?*const save_file.Screenshot, position: []const u8) !void {
-            try self.expectOverlaidScreenshot(screenshot, position, "Delete this save?  A:yes B:no");
+            try self.expectOverlaidScreenshot(screenshot, &.{
+                .{ .line = 0, .chars = position, .color = SystemFrontend.white },
+                .{ .line = 27, .chars = "Delete this save?  A:yes B:no", .color = SystemFrontend.light_red },
+            });
         }
 
-        /// Expects the whole picture to be `screenshot`, or black without one, with only these two texts over it.
-        fn expectOverlaidScreenshot(self: *const Self, screenshot: ?*const save_file.Screenshot, top_text: []const u8, bottom_text: []const u8) !void {
+        /// Expects the whole picture to be `screenshot`, or black without one, with only `texts` over it.
+        fn expectOverlaidScreenshot(self: *const Self, screenshot: ?*const save_file.Screenshot, texts: []const screenshot_view.OverlaidText) !void {
             var expected: save_file.Screenshot = if (screenshot) |pixels| pixels.* else @splat(@splat(SystemFrontend.black));
-            for ([_]struct { usize, []const u8 }{ .{ 8, top_text }, .{ 224, bottom_text } }) |placed| {
-                const top, const text = placed;
-                for (text, 0..) |char, column| for (font.glyph(char), 0..) |bits, y| for (0..8) |x| {
+            for (texts) |text| {
+                for (text.chars, text.column..) |char, column| for (font.glyph(char), 0..) |bits, y| for (0..8) |x| {
                     const is_ink = bits >> @intCast(x) & 1 == 1;
-                    expected[top + y][8 + column * 8 + x] = if (is_ink) SystemFrontend.white else SystemFrontend.black;
+                    expected[8 + text.line * 8 + y][8 + column * 8 + x] = if (is_ink) text.color else SystemFrontend.black;
                 };
             }
             for (&expected, &self.frontend.picture) |*row, *drawn| try std.testing.expectEqualSlices(u8, row, drawn);
@@ -620,7 +626,7 @@ test "the menu lists only the .nes files, sorted without regard to case" {
     try system.expectLine(6, "");
 }
 
-test "Up and Down scroll by one entry, and Left and Right by a page of 24" {
+test "Up and Down scroll by one entry, and Left and Right by a page of 23" {
     var names: [60][6]u8 = undefined;
     var files: [60]TestFrontend.File = undefined;
     for (&names, &files, 0..) |*name, *file, i| {
@@ -632,22 +638,38 @@ test "Up and Down scroll by one entry, and Left and Right by a page of 24" {
 
     system.press(.{ .up = 1 });
     try system.expectSelected(2, "00");
-    for (0..24) |_| system.press(.{ .down = 1 });
+    for (0..23) |_| system.press(.{ .down = 1 });
     try system.expectLine(2, "01");
-    try system.expectSelected(25, "24");
+    try system.expectSelected(24, "23");
     system.press(.{ .right = 1 });
-    try system.expectLine(2, "25");
-    try system.expectSelected(25, "48");
+    try system.expectLine(2, "24");
+    try system.expectSelected(24, "46");
     system.press(.{ .right = 1 });
-    try system.expectLine(2, "36");
-    try system.expectSelected(25, "59");
+    try system.expectLine(2, "37");
+    try system.expectSelected(24, "59");
     system.press(.{ .left = 1 });
-    try system.expectLine(2, "12");
-    try system.expectSelected(25, "35");
-    for (0..24) |_| system.press(.{ .up = 1 });
-    try system.expectSelected(2, "11");
+    try system.expectLine(2, "14");
+    try system.expectSelected(24, "36");
+    for (0..23) |_| system.press(.{ .up = 1 });
+    try system.expectSelected(2, "13");
     system.press(.{ .left = 1 });
     try system.expectSelected(2, "00");
+}
+
+test "a blank line separates a full list from the button hints, which have their own color" {
+    var files: [40]TestFrontend.File = @splat(.{ .name = "W.nes" });
+    var system: TestSystem = undefined;
+    system.openMenu(&files);
+    defer system.deinit();
+
+    try system.expectLine(24, "W");
+    try system.expectLine(25, "");
+    for ([_]usize{ 26, 27 }) |hint_line| {
+        const rows = system.frontend.picture[8 + hint_line * 8 ..][0..8];
+        const pixels: []const u8 = std.mem.asBytes(rows);
+        try std.testing.expect(std.mem.indexOfScalar(u8, pixels, TestFrontend.light_red) != null);
+        try std.testing.expect(std.mem.indexOfScalar(u8, pixels, TestFrontend.white) == null);
+    }
 }
 
 test "long names are cut off and characters outside ASCII display as one question mark" {
@@ -1028,7 +1050,7 @@ test "Select+Start highlights the running game in its folder, and resumes it fro
 
     system.press(select_start);
     try system.expectLine(0, "b");
-    try system.expectSelected(25, "27");
+    try system.expectSelected(24, "27");
     try system.expectLine(27, "A:start B:up Sel+Start:resume");
     system.press(.{ .b = 1 });
     try system.expectLine(0, "My games");
@@ -1037,7 +1059,7 @@ test "Select+Start highlights the running game in its folder, and resumes it fro
     system.press(select_start);
     try std.testing.expectEqual(.game, system.main_loop.screen);
     system.press(select_start);
-    try system.expectSelected(25, "27");
+    try system.expectSelected(24, "27");
 }
 
 test "after a restart, the menu can highlight the last game that was loaded, from its ROM or from a save" {
@@ -1478,8 +1500,8 @@ test "B returns from the save browser to the same folder, highlighted game and s
     system.hold(.{}, 1);
 
     try system.expectLine(0, "a");
-    try system.expectLine(2, "07");
-    try system.expectSelected(23, "28");
+    try system.expectLine(2, "08");
+    try system.expectSelected(22, "28");
     try system.expectLine(27, "A: start  B: up  L/R: page");
 }
 
