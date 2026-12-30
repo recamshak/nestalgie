@@ -53,7 +53,6 @@ message: ?Line = null,
 saved_message_buffer: ["Saved ".len + max_line_bytes + " #".len + std.fmt.count("{d}", .{std.math.maxInt(u32)})]u8 = undefined,
 selected: usize = 0,
 first_visible: usize = 0,
-previous_buttons: Controller.Status = .{},
 /// Whether the hints mention resuming and saving the current game.
 is_game_loaded: bool = false,
 
@@ -179,13 +178,8 @@ pub fn startErrorMessage(err: anyerror) []const u8 {
     };
 }
 
-/// Runs once per frame. Select and Start are left to `MainLoop`, which also hides buttons held since the menu opened.
-pub fn update(self: *Menu, buttons: Controller.Status) Action {
-    var pressed = buttons.pressedSince(self.previous_buttons);
-    pressed.select = 0;
-    pressed.start = 0;
-    self.previous_buttons = buttons;
-
+/// `pressed` holds the new presses. Select and Start are left to `MainLoop`.
+pub fn update(self: *Menu, pressed: Controller.Status) Action {
     if (pressed == Controller.Status{}) return .none;
     self.message = null;
     if (self.folder_failed and pressed.a == 1) return .reload;

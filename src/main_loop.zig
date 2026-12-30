@@ -1,6 +1,7 @@
 //! The main loop of frontends that can access files. It switches between the menu and the game.
 const std = @import("std");
 const AudioOutput = @import("./audio_output.zig").AudioOutput;
+const ButtonGestures = @import("./button_gestures.zig");
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const Controller = @import("./controller.zig");
 const frontend_contract = @import("./frontend.zig");
@@ -35,12 +36,7 @@ pub fn MainLoop(comptime Frontend: type) type {
         menu: Menu,
         /// Replaces the menu on the menu screen while the player browses the saves of a game.
         save_browser: ?SaveBrowser = null,
-        /// Hides the buttons from the menu and the game after a switch between them or a disconnection of the
-        /// controller, until all are released.
-        waiting_for_release: bool = true,
-        controller_connected: bool = false,
-        /// The buttons among Select and Start that were down since the last time both were up.
-        pressed_shortcut_buttons: Controller.Status = .{},
+        gestures: ButtonGestures = .{},
         /// Owned by `allocator`. The cartridge of `nes` points into it. Empty until a game is loaded.
         rom: []const u8 = &.{},
         /// Owned by `allocator`. The path of the file that `rom` was read from.
@@ -87,17 +83,12 @@ pub fn MainLoop(comptime Frontend: type) type {
         fn switchTo(self: *Self, screen: Screen) void {
             self.closeSaveBrowser();
             self.screen = screen;
-            self.waitForRelease();
+            self.gestures.waitForRelease();
         }
 
         fn closeSaveBrowser(self: *Self) void {
             if (self.save_browser) |*browser| browser.deinit();
             self.save_browser = null;
-        }
-
-        fn waitForRelease(self: *Self) void {
-            self.waiting_for_release = true;
-            self.pressed_shortcut_buttons = .{};
         }
 
         fn isGameLoaded(self: *const Self) bool {
@@ -136,49 +127,19 @@ pub fn MainLoop(comptime Frontend: type) type {
         /// Runs until the frontend stops it. `Frontend.swapAudioBuffer` paces both the menu and the game.
         pub fn run(self: *Self) void {
             while (self.frontend.pollInput() == .keep_running) {
-                const was_connected = self.controller_connected;
-                var buttons = self.fetchButtons();
-                const lost_controller = was_connected and !self.controller_connected;
-                if (lost_controller and self.screen == .game) self.openMenu();
-                const released = self.releasedShortcutButton(buttons);
-                if (buttons.select == 1 and buttons.start == 1) {
-                    self.toggleMenu();
-                    buttons = .{};
-                }
+                const input = self.gestures.update(self.frontend.fetchController1());
+                if (input.has_lost_controller and self.screen == .game) self.openMenu();
+                if (input.is_select_start_held) self.toggleMenu();
                 switch (self.screen) {
                     .menu => if (self.save_browser) |*browser|
-                        self.runSaveBrowserFrame(browser, buttons, released)
-                    else if (released == .select and self.isGameLoaded())
+                        self.runSaveBrowserFrame(browser, input.released_shortcut)
+                    else if (input.released_shortcut == .select and self.isGameLoaded())
                         self.runSaveFrame()
                     else
-                        self.runMenuFrame(buttons, released == .start),
-                    .game => self.nes.runFrontendFrame(buttons),
+                        self.runMenuFrame(input.released_shortcut == .start),
+                    .game => self.nes.runFrontendFrame(input.held),
                 }
             }
-        }
-
-        /// Also tracks the connection of the controller. Returns no buttons during `waiting_for_release`.
-        fn fetchButtons(self: *Self) Controller.Status {
-            const status = self.frontend.fetchController1();
-            self.controller_connected = status != null;
-            const buttons = status orelse {
-                self.waitForRelease();
-                return .{};
-            };
-            if (buttons == Controller.Status{}) self.waiting_for_release = false;
-            return if (self.waiting_for_release) .{} else buttons;
-        }
-
-        /// Acts on the release so that Select+Start does not trigger a shortcut, whichever button is pressed or released first.
-        fn releasedShortcutButton(self: *Self, buttons: Controller.Status) ?Controller.ShortcutButton {
-            const pressed = self.pressed_shortcut_buttons;
-            if (buttons.select == 1 or buttons.start == 1) {
-                self.pressed_shortcut_buttons = .{ .select = pressed.select | buttons.select, .start = pressed.start | buttons.start };
-                return null;
-            }
-            self.pressed_shortcut_buttons = .{};
-            if (pressed.select == pressed.start) return null;
-            return if (pressed.select == 1) .select else .start;
         }
 
         fn toggleMenu(self: *Self) void {
@@ -188,9 +149,9 @@ pub fn MainLoop(comptime Frontend: type) type {
             }
         }
 
-        fn runMenuFrame(self: *Self, buttons: Controller.Status, opens_saves: bool) void {
+        fn runMenuFrame(self: *Self, opens_saves: bool) void {
             if (self.frontend.drawNextFrame()) {
-                self.menu.draw(self.frontend, self.controller_connected);
+                self.menu.draw(self.frontend, self.gestures.is_controller_connected);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
@@ -201,7 +162,7 @@ pub fn MainLoop(comptime Frontend: type) type {
                 };
                 return;
             }
-            switch (self.menu.update(buttons)) {
+            switch (self.menu.update(self.gestures.takePresses())) {
                 .none => {},
                 .reload => self.menu.load(self.frontend),
                 .start => |file_name| self.startFromMenu(file_name) catch |err| {
@@ -222,7 +183,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             defer self.allocator.free(path);
             self.save_browser = try .init(self.frontend, self.allocator, path);
             self.menu.message = null;
-            self.waitForRelease();
+            self.gestures.waitForRelease();
         }
 
         /// The caller frees the result with `allocator`.
@@ -230,15 +191,15 @@ pub fn MainLoop(comptime Frontend: type) type {
             return std.mem.concat(self.allocator, u8, &.{ self.menu.currentPath(), "/", file_name });
         }
 
-        fn runSaveBrowserFrame(self: *Self, browser: *SaveBrowser, buttons: Controller.Status, released: ?Controller.ShortcutButton) void {
+        fn runSaveBrowserFrame(self: *Self, browser: *SaveBrowser, released: ?ButtonGestures.ShortcutButton) void {
             if (self.frontend.drawNextFrame()) {
-                browser.draw(self.frontend, self.controller_connected, self.isGameLoaded());
+                browser.draw(self.frontend, self.gestures.is_controller_connected, self.isGameLoaded());
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            switch (browser.update(self.frontend, buttons, released)) {
+            switch (browser.update(self.frontend, self.gestures.takePresses(), released)) {
                 .none => {},
-                .wait_for_release => self.waitForRelease(),
+                .wait_for_release => self.gestures.waitForRelease(),
                 .close => self.switchTo(.menu),
                 .load => self.replaceGame(browser.rom_path, browser.save) catch |err| {
                     std.log.warn("cannot load a save of '{s}': {t}", .{ browser.rom_path, err });

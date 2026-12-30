@@ -5,7 +5,7 @@ const Controller = @import("./controller.zig");
 const SaveFolder = @import("./save_folder.zig");
 const save_file = @import("./save_file.zig");
 const screenshot_view = @import("./screenshot_view.zig");
-const ShortcutButton = Controller.ShortcutButton;
+const ShortcutButton = @import("./button_gestures.zig").ShortcutButton;
 const startErrorMessage = @import("./menu.zig").startErrorMessage;
 const text_grid = @import("./text_grid.zig");
 
@@ -35,7 +35,6 @@ save_error: ?anyerror = null,
 /// Why the last attempt to load or delete the displayed save failed.
 failure_message: ?[]const u8 = null,
 is_confirming_deletion: bool = false,
-previous_buttons: Controller.Status = .{},
 
 /// Shows the newest save. Returns `error.NoSaves` if the game has none.
 pub fn init(frontend: anytype, allocator: std.mem.Allocator, rom_path: []const u8) !SaveBrowser {
@@ -70,10 +69,8 @@ fn readRomCrc32(frontend: anytype, allocator: std.mem.Allocator, rom_path: []con
     return save_file.romCrc32(rom);
 }
 
-/// Runs once per frame. `MainLoop` detects the release of Select and Start.
-pub fn update(self: *SaveBrowser, frontend: anytype, buttons: Controller.Status, released: ?ShortcutButton) Action {
-    const pressed = buttons.pressedSince(self.previous_buttons);
-    self.previous_buttons = buttons;
+/// Runs once per frame. `pressed` holds the new presses, and `released` the shortcut button released in this frame.
+pub fn update(self: *SaveBrowser, frontend: anytype, pressed: Controller.Status, released: ?ShortcutButton) Action {
     if (self.is_confirming_deletion) return self.updateConfirmation(frontend, pressed);
     if (released) |button| switch (button) {
         .select => {

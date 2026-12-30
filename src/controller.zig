@@ -8,15 +8,7 @@ pub const Status = packed struct(u8) {
     down: u1 = 0,
     left: u1 = 0,
     right: u1 = 0,
-
-    /// The buttons that are down now and were up in `previous`.
-    pub fn pressedSince(self: Status, previous: Status) Status {
-        return @bitCast(@as(u8, @bitCast(self)) & ~@as(u8, @bitCast(previous)));
-    }
 };
-
-/// The buttons that act in the menu when they are released without the other one.
-pub const ShortcutButton = enum { select, start };
 
 /// The controller ports do not drive bits 5 to 7, which keep the high byte of the port address from the operand fetch.
 /// Paperboy only accepts a button when the read returns exactly $41.
