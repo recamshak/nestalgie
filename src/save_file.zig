@@ -79,6 +79,7 @@ fn writeU32(bytes: []u8, offset: usize, value: u32) void {
 
 const testing = std.testing;
 const Cartridge = @import("./cartridge.zig").Cartridge;
+const MMC1 = @import("./mapper/mmc1.zig").MMC1;
 const HeadlessNes = @import("./test_harness.zig").HeadlessNes;
 
 /// Uses every component on every frame, and changes the bank, the mirroring and the MMC3 IRQ period with the frame number.
@@ -93,12 +94,15 @@ const TestGame = struct {
     const Board = struct { mapper: u8, chr: Memory };
     const boards = [_]Board{
         .{ .mapper = 0, .chr = .chr_ram },
+        .{ .mapper = 1, .chr = .chr_rom },
+        .{ .mapper = 1, .chr = .chr_ram },
         .{ .mapper = 2, .chr = .chr_ram },
         .{ .mapper = 3, .chr = .chr_rom },
         .{ .mapper = 4, .chr = .chr_rom },
         .{ .mapper = 4, .chr = .chr_ram },
         .{ .mapper = 7, .chr = .chr_ram },
     };
+    const mmc1_board: Board = .{ .mapper = 1, .chr = .chr_ram };
     const mmc3_board: Board = .{ .mapper = 4, .chr = .chr_ram };
 
     const reset_address = 0xE100;
@@ -164,11 +168,25 @@ const TestGame = struct {
         0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
         0x60, // RTS
     };
+    /// The number of writes is not a multiple of 5, so that the shift register is partly filled between frames. Every
+    /// register is loaded on frames 0 to 127. The first write clears the shift register on frames 128 to 255.
+    const mmc1_routine = [_]u8{
+        0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
+        0x4A, 0x8D, 0x00, 0xA0, // LSR; STA $A000
+        0x4A, 0x8D, 0x00, 0xC0, // LSR; STA $C000
+        0x4A, 0x8D, 0x00, 0xE0, // LSR; STA $E000
+        0x4A, 0x8D, 0x00, 0x80, // LSR; STA $8000
+        0x4A, 0x8D, 0x00, 0xA0, // LSR; STA $A000
+        0x4A, 0x8D, 0x00, 0xC0, // LSR; STA $C000
+        0x4A, 0x8D, 0x00, 0xE0, // LSR; STA $E000
+    } ++ prg_ram_routine;
     const mmc3_routine = [_]u8{
         0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
         0x0A, 0x8D, 0x01, 0x80, // ASL; STA $8001
         0xA5, 0x00, 0x4A, 0x8D, 0x00, 0xA0, // LDA $00; LSR; STA $A000
         0x8D, 0x00, 0xC0, 0x8D, 0x01, 0xE0, // STA $C000; STA $E001
+    } ++ prg_ram_routine;
+    const prg_ram_routine = [_]u8{
         0xA6, 0x00, 0xA5, 0x11, 0x9D, 0x00, 0x60, // LDX $00; LDA $11; STA $6000,X
         0x7D, 0x01, 0x60, 0x85, 0x11, // ADC $6001,X; STA $11
         0x60, // RTS
@@ -190,7 +208,11 @@ const TestGame = struct {
             place(bank, main_loop_address, &main_loop);
             place(bank, nmi_address, &nmi_handler);
             place(bank, irq_address, &irq_handler);
-            place(bank, mapper_address, if (board.mapper == 4) &mmc3_routine else &single_register_routine);
+            place(bank, mapper_address, switch (board.mapper) {
+                1 => &mmc1_routine,
+                4 => &mmc3_routine,
+                else => &single_register_routine,
+            });
             for ([_]u16{ nmi_address, reset_address, irq_address }, 0..) |address, index| {
                 std.mem.writeInt(u16, bank[0x3FFA + 2 * index ..][0..2], address, .little);
             }
@@ -301,6 +323,18 @@ test "the test game covers the state that is hard to restore" {
     try testing.expect(nes.cartridge.ppu_memory.currentMirroring() == .vertical);
     try testing.expect(nes.ppu.w == 1 and nes.controller.shift_register != 0);
     try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
+
+    const mmc1_game: TestGame = .init(TestGame.mmc1_board);
+    try system.init(mmc1_game.rom());
+    runFrames(&system, 77);
+
+    const mmc1 = &nes.cartridge.mapper.mmc1;
+    try testing.expect(mmc1.shift_register != MMC1.empty_shift_register);
+    try testing.expect(mmc1.prg_mode != .switchable_8000 and mmc1.prg_bank != 0);
+    try testing.expect(mmc1.chr_banks[0] != 0 and mmc1.chr_banks[1] != 0);
+    try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
+    runFrames(&system, 73);
+    try testing.expect(mmc1.shift_register != MMC1.empty_shift_register and mmc1.chr_mode == .switchable_4kb);
 }
 
 test "a save made at one sample rate loads at another and the CPU sees the same" {
@@ -407,7 +441,7 @@ test "a change to the layout of the state needs a new format version" {
         }
     }
     // Increase `format_version` whenever the second value changes, unless only the values of this test changed.
-    try testing.expectEqualDeep(.{ 1, 2809931530 }, .{ format_version, layout.final() });
+    try testing.expectEqualDeep(.{ 1, 2347209563 }, .{ format_version, layout.final() });
 }
 
 /// Gives every flag a different sequence of values over all rounds, so that no two flags can be swapped unnoticed.
@@ -522,6 +556,13 @@ fn fillWithDistinctValues(system: *HeadlessNes, flag_pattern: FlagPattern) void 
     nes.cartridge.ppu_memory.setMirroring(.second_nametable_only);
     switch (nes.cartridge.mapper) {
         .nrom => {},
+        .mmc1 => |*mmc1| {
+            mmc1.shift_register = 0x0D;
+            mmc1.prg_mode = .switchable_c000;
+            mmc1.chr_mode = .switchable_4kb;
+            mmc1.chr_banks = .{ 0x1A, 0x1B };
+            mmc1.prg_bank = 0xC;
+        },
         .mmc3 => |*mmc3| {
             mmc3.bank_select = @bitCast(@as(u8, 0xC5));
             mmc3.bank_registers = .{ 10, 11, 12, 13, 14, 15, 16, 17 };

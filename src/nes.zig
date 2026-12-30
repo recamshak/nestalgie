@@ -424,20 +424,22 @@ test "UxROM switches PRG banks of a read-only ROM" {
     try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
 }
 
-test "PRG-RAM of MMC3 is writable, readable and a source of OAM DMA" {
-    const rom = buildRom(4, 2, &.{
-        0xA9, 0x5A, 0x8D, 0x03, 0x7F, // LDA #$5A; STA $7F03
-        0xAD, 0x03, 0x7F, 0x85, 0x00, // LDA $7F03; STA $00
-        0xA9, 0x7F, 0x8D, 0x14, 0x40, // LDA #$7F; STA $4014
-        0x4C, 0x0F, 0xC1, // JMP *
-    });
-    var system: HeadlessNes = undefined;
-    try system.init(&rom);
+test "PRG-RAM of MMC1 and MMC3 is writable, readable and a source of OAM DMA" {
+    inline for (.{ 1, 4 }) |mapper| {
+        const rom = buildRom(mapper, 2, &.{
+            0xA9, 0x5A, 0x8D, 0x03, 0x7F, // LDA #$5A; STA $7F03
+            0xAD, 0x03, 0x7F, 0x85, 0x00, // LDA $7F03; STA $00
+            0xA9, 0x7F, 0x8D, 0x14, 0x40, // LDA #$7F; STA $4014
+            0x4C, 0x0F, 0xC1, // JMP *
+        });
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
 
-    for (0..6) |_| _ = system.nes.stepCpu();
+        for (0..6) |_| _ = system.nes.stepCpu();
 
-    try std.testing.expectEqual(0x5A, system.nes.internal_ram[0]);
-    try std.testing.expectEqual(0x5A, std.mem.asBytes(&system.nes.ppu.oam)[3]);
+        try std.testing.expectEqual(0x5A, system.nes.internal_ram[0]);
+        try std.testing.expectEqual(0x5A, std.mem.asBytes(&system.nes.ppu.oam)[3]);
+    }
 }
 
 /// Requests an MMC3 IRQ after 20 scanlines, then idles at `mmc3_irq_idle_address`.

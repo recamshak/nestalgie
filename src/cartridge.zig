@@ -1,5 +1,6 @@
 const std = @import("std");
 const NROM = @import("mapper/nrom.zig").NROM;
+const MMC1 = @import("mapper/mmc1.zig").MMC1;
 const UXROM = @import("mapper/uxrom.zig").UXROM;
 const CNROM = @import("mapper/cnrom.zig").CNROM;
 const AXROM = @import("mapper/axrom.zig").AXROM;
@@ -27,6 +28,7 @@ pub const Cartridge = struct {
     /// A mapper with PRG-RAM has the field `prg_ram`, and maps it at $6000 in `prgWindows`.
     const Mapper = union(enum) {
         nrom: NROM,
+        mmc1: MMC1,
         uxrom: UXROM,
         cnrom: CNROM,
         mmc3: MMC3,
@@ -55,6 +57,7 @@ pub const Cartridge = struct {
     /// Writes a mapper register at $8000-$FFFF.
     pub fn write_u8(self: *Cartridge, address: u16, value: u8) void {
         switch (self.mapper) {
+            .mmc1 => |*mmc1| mmc1.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
             .axrom => |*axrom| axrom.write_u8(value, &self.prg_windows, &self.ppu_memory),
@@ -93,7 +96,7 @@ pub const Cartridge = struct {
             inline else => |*mapper| mapper.prgWindows(),
         };
         switch (self.mapper) {
-            inline .cnrom, .mmc3 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
+            inline .mmc1, .cnrom, .mmc3 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
             .nrom, .uxrom, .axrom => {},
         }
         self.ppu_memory.setMirroring(mirroring);
@@ -119,14 +122,14 @@ pub const Cartridge = struct {
     pub fn clockScanlineCounter(self: *Cartridge) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
-            .nrom, .uxrom, .cnrom, .axrom => {},
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom => {},
         }
     }
 
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.irq(),
-            .nrom, .uxrom, .cnrom, .axrom => false,
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom => false,
         };
     }
 
@@ -136,6 +139,7 @@ pub const Cartridge = struct {
         const ines = try INes.parse(rom);
         const mapper: Mapper = switch (ines.mapper_number) {
             0 => .{ .nrom = .{ .prg_rom = ines.prg_rom } },
+            1 => .{ .mmc1 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
             3 => .{ .cnrom = .{ .prg_rom = ines.prg_rom } },
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
@@ -196,7 +200,7 @@ test "UxROM switches 16 KB at $8000 and keeps the last 16 KB at $C000" {
 test "CNROM switches 8 KB of CHR-ROM and keeps PRG-ROM fixed" {
     const chr_bank_count = 4;
     var chr_rom: [chr_bank_count * ppu_memory.chr_size]u8 = undefined;
-    for (&chr_rom, 0..) |*byte, offset| byte.* = @intCast(offset / ppu_memory.chr_window_size);
+    numberChrBanks(&chr_rom);
     var rom = buildRomWithNumberedBanks(3, 2) ++ chr_rom;
     rom[5] = chr_bank_count;
     var memory: Cartridge.Memory = .{};
@@ -245,24 +249,147 @@ test "AxROM switches 32 KB of PRG-ROM and starts with the first bank" {
 test "bit 4 of the AxROM register selects the nametable that fills the screen, whatever the iNES header says" {
     for ([_]u8{ 0, 1 }) |header_nametable_arrangement| {
         var memory: Cartridge.Memory = .{};
-        memory.vram[0] = 1;
-        memory.vram[ppu_memory.vram_size / 2] = 2;
+        numberNametables(&memory);
         var rom = buildRomWithNumberedBanks(7, 4);
         rom[6] |= header_nametable_arrangement;
         var cartridge = try Cartridge.load(&rom, &memory);
-        try expectNametables(1, &cartridge);
+        try expectNametables(@splat(1), &cartridge);
 
         cartridge.write_u8(0x8000, 0x11);
-        try expectNametables(2, &cartridge);
+        try expectNametables(@splat(2), &cartridge);
         try expectPrgRomBanks(.{ 4, 5, 6, 7 }, &cartridge);
         cartridge.write_u8(0x8000, 0x01);
-        try expectNametables(1, &cartridge);
+        try expectNametables(@splat(1), &cartridge);
     }
 }
 
-/// `expected` is the first byte of all four nametables.
-fn expectNametables(expected: u8, cartridge: *const Cartridge) !void {
-    for ([_]u16{ 0x2000, 0x2400, 0x2800, 0x2C00 }) |address| {
-        try std.testing.expectEqual(expected, cartridge.ppu_memory.read(address));
+/// Loads an MMC1 register with five writes, lowest bit first.
+fn writeMmc1Register(cartridge: *Cartridge, address: u16, value: u5) void {
+    for (0..5) |bit| cartridge.write_u8(address, value >> @intCast(bit) & 1);
+}
+
+test "the fifth write loads an MMC1 register, and its address selects which one" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(1, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectPrgRomBanks(.{ 0, 1, 14, 15 }, &cartridge);
+
+    // Bank 6, lowest bit first. The bits between bit 0 and bit 7 are ignored.
+    for ([_]u8{ 0x7E, 0x01, 0x7F, 0x00 }) |value| cartridge.write_u8(0x8000, value);
+    try expectPrgRomBanks(.{ 0, 1, 14, 15 }, &cartridge);
+    cartridge.write_u8(0xFFFF, 0);
+    try expectPrgRomBanks(.{ 12, 13, 14, 15 }, &cartridge);
+
+    writeMmc1Register(&cartridge, 0xE000, 1);
+    try expectPrgRomBanks(.{ 2, 3, 14, 15 }, &cartridge);
+}
+
+test "a write with bit 7 set clears the MMC1 shift register and fixes the last PRG bank, and changes nothing else" {
+    var memory: Cartridge.Memory = .{};
+    numberChrBanks(&memory.chr_ram);
+    numberNametables(&memory);
+    const rom = buildRomWithNumberedBanks(1, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    writeMmc1Register(&cartridge, 0x8000, 0b1_00_10); // 4 KB CHR banks, 32 KB PRG banks, vertical mirroring
+    writeMmc1Register(&cartridge, 0xA000, 1);
+    writeMmc1Register(&cartridge, 0xE000, 2);
+    try expectPrgRomBanks(.{ 4, 5, 6, 7 }, &cartridge);
+
+    for (0..3) |_| cartridge.write_u8(0xE000, 1);
+    cartridge.write_u8(0xE000, 0x81);
+    try expectPrgRomBanks(.{ 4, 5, 14, 15 }, &cartridge);
+    try expectChrBanks(.{ 4, 5, 6, 7, 0, 1, 2, 3 }, &cartridge);
+    try expectNametables(.{ 1, 2, 1, 2 }, &cartridge);
+
+    writeMmc1Register(&cartridge, 0xE000, 3);
+    try expectPrgRomBanks(.{ 6, 7, 14, 15 }, &cartridge);
+    // Loading the control register maps the CHR banks again.
+    writeMmc1Register(&cartridge, 0x8000, 0b1_11_10);
+    try expectChrBanks(.{ 4, 5, 6, 7, 0, 1, 2, 3 }, &cartridge);
+}
+
+test "bits 2 and 3 of the MMC1 control register select the PRG banking" {
+    const cases = [_]struct { control: u5, prg_bank: u5, windows: [4]u8 }{
+        // The low bit of a 32 KB bank number is ignored.
+        .{ .control = 0b0_00_00, .prg_bank = 5, .windows = .{ 8, 9, 10, 11 } },
+        .{ .control = 0b0_01_00, .prg_bank = 5, .windows = .{ 8, 9, 10, 11 } },
+        .{ .control = 0b0_10_00, .prg_bank = 5, .windows = .{ 0, 1, 10, 11 } },
+        .{ .control = 0b0_11_00, .prg_bank = 5, .windows = .{ 10, 11, 14, 15 } },
+        // Bank 13 wraps around to bank 5. Bit 4 is not part of the bank number.
+        .{ .control = 0b0_00_00, .prg_bank = 0x1D, .windows = .{ 8, 9, 10, 11 } },
+        .{ .control = 0b0_10_00, .prg_bank = 0x1D, .windows = .{ 0, 1, 10, 11 } },
+        .{ .control = 0b0_11_00, .prg_bank = 0x1D, .windows = .{ 10, 11, 14, 15 } },
+    };
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(1, 8);
+    for (cases) |case| {
+        var cartridge = try Cartridge.load(&rom, &memory);
+        writeMmc1Register(&cartridge, 0xE000, case.prg_bank);
+        writeMmc1Register(&cartridge, 0x8000, case.control);
+        try expectPrgRomBanks(case.windows, &cartridge);
+    }
+}
+
+test "bit 4 of the MMC1 control register selects 8 KB or 4 KB banks of CHR-ROM and CHR-RAM" {
+    var chr_rom: [4 * ppu_memory.chr_size]u8 = undefined;
+    numberChrBanks(&chr_rom);
+    var rom_with_chr_rom = buildRomWithNumberedBanks(1, 2) ++ chr_rom;
+    rom_with_chr_rom[5] = 4;
+    const rom_with_chr_ram = buildRomWithNumberedBanks(1, 2);
+    var memory: Cartridge.Memory = .{};
+    numberChrBanks(&memory.chr_ram);
+
+    const cases = [_]struct { rom: []const u8, control: u5, chr_banks: [2]u5, windows: [8]u8 }{
+        // The low bit of an 8 KB bank number is ignored.
+        .{ .rom = &rom_with_chr_rom, .control = 0b0_11_00, .chr_banks = .{ 5, 2 }, .windows = .{ 16, 17, 18, 19, 20, 21, 22, 23 } },
+        .{ .rom = &rom_with_chr_rom, .control = 0b1_11_00, .chr_banks = .{ 5, 2 }, .windows = .{ 20, 21, 22, 23, 8, 9, 10, 11 } },
+        // Banks 9 and 31 wrap around to banks 1 and 7.
+        .{ .rom = &rom_with_chr_rom, .control = 0b1_11_00, .chr_banks = .{ 9, 31 }, .windows = .{ 4, 5, 6, 7, 28, 29, 30, 31 } },
+        .{ .rom = &rom_with_chr_ram, .control = 0b0_11_00, .chr_banks = .{ 3, 1 }, .windows = .{ 0, 1, 2, 3, 4, 5, 6, 7 } },
+        .{ .rom = &rom_with_chr_ram, .control = 0b1_11_00, .chr_banks = .{ 3, 2 }, .windows = .{ 4, 5, 6, 7, 0, 1, 2, 3 } },
+    };
+    for (cases) |case| {
+        var cartridge = try Cartridge.load(case.rom, &memory);
+        writeMmc1Register(&cartridge, 0xA000, case.chr_banks[0]);
+        writeMmc1Register(&cartridge, 0xC000, case.chr_banks[1]);
+        writeMmc1Register(&cartridge, 0x8000, case.control);
+        try expectChrBanks(case.windows, &cartridge);
+    }
+}
+
+test "bits 0 and 1 of the MMC1 control register select the nametable mirroring" {
+    var memory: Cartridge.Memory = .{};
+    numberNametables(&memory);
+    const rom = buildRomWithNumberedBanks(1, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    const cases = [_][4]u8{ .{ 1, 1, 1, 1 }, .{ 2, 2, 2, 2 }, .{ 1, 2, 1, 2 }, .{ 1, 1, 2, 2 } };
+    for (cases, 0..) |nametables, mirroring| {
+        writeMmc1Register(&cartridge, 0x8000, 0b0_11_00 | @as(u5, @intCast(mirroring)));
+        try expectNametables(nametables, &cartridge);
+    }
+}
+
+/// Fills every 1 KB bank of `chr` with its own index.
+fn numberChrBanks(chr: []u8) void {
+    for (chr, 0..) |*byte, offset| byte.* = @intCast(offset / ppu_memory.chr_window_size);
+}
+
+/// `expected` holds the 1 KB banks from $0000 to $1FFF.
+fn expectChrBanks(expected: [8]u8, cartridge: *const Cartridge) !void {
+    for (expected, 0..) |bank, index| {
+        try std.testing.expectEqual(bank, cartridge.ppu_memory.read(@intCast(index * ppu_memory.chr_window_size)));
+    }
+}
+
+/// The first nametable of the VRAM starts with 1 and the second one with 2.
+fn numberNametables(memory: *Cartridge.Memory) void {
+    memory.vram[0] = 1;
+    memory.vram[ppu_memory.vram_size / 2] = 2;
+}
+
+/// `expected` is the first byte of each nametable.
+fn expectNametables(expected: [4]u8, cartridge: *const Cartridge) !void {
+    for (expected, 0..) |first_byte, index| {
+        try std.testing.expectEqual(first_byte, cartridge.ppu_memory.read(@intCast(0x2000 + index * 0x400)));
     }
 }
