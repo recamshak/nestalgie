@@ -83,7 +83,7 @@ File names are read as UTF-8. An existing `sdkconfig` needs "API character encod
 
 `zig build test` in this directory runs the target-independent frontend logic on the host with upstream Zig. `python3 -m unittest` runs the tests of the Python scripts.
 
-`zig build test-fat` runs `src/fat_files.zig` on the host against the FatFs source of ESP-IDF, on a FAT32 disk image in memory. It also interrupts a save at every sector write. It finds ESP-IDF through `IDF_PATH`, which `mise.toml` sets, and fails without it. `host_test/sdkconfig.h` configures FatFs for these tests.
+`zig build test-fat` runs `src/fat_files.zig` on the host against the FatFs source of ESP-IDF, on a FAT32 disk image in memory. It also interrupts a save, and the deletion of a save, at every sector write. It finds ESP-IDF through `IDF_PATH`, which `mise.toml` sets, and fails without it. `host_test/sdkconfig.h` configures FatFs for these tests.
 
 ## Profile
 

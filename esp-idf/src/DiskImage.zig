@@ -79,7 +79,21 @@ pub fn writeCount(_: DiskImage) usize {
     return write_count;
 }
 
+/// Creates a file that occupies `count` clusters, without writing its contents.
+pub fn reserveClusters(_: DiskImage, path: [*:0]const u8, count: u32) !void {
+    var file: c.FIL = .{};
+    try fat_files.check(c.f_open(&file, path, c.FA_WRITE | c.FA_CREATE_NEW));
+    const seek_result = c.f_lseek(&file, count * cluster_size);
+    const close_result = c.f_close(&file);
+    try fat_files.check(seek_result);
+    // On a full volume, `f_lseek` stops early without an error.
+    try std.testing.expectEqual(count * cluster_size, file.obj.objsize);
+    try fat_files.check(close_result);
+}
+
 pub fn freeClusterCount(_: DiskImage) !u32 {
+    // The count stored on the disk can be wrong after a fault. An invalid value makes `f_getfree` count the clusters.
+    volume.free_clst = std.math.maxInt(u32);
     var count: c.DWORD = 0;
     var file_system: [*c]c.FATFS = null;
     try fat_files.check(c.f_getfree(fat_files.root_path, &count, &file_system));

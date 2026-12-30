@@ -218,8 +218,12 @@ const TestContents = [3 * DiskImage.cluster_size + 100]u8;
 /// Two seeds give contents that differ in every byte.
 fn testContents(seed: u8) TestContents {
     var contents: TestContents = undefined;
-    for (&contents, 0..) |*byte, index| byte.* = @as(u8, @truncate(index * 31 / 7)) +% seed;
+    fillWithTestContents(&contents, seed);
     return contents;
+}
+
+fn fillWithTestContents(buffer: []u8, seed: u8) void {
+    for (buffer, 0..) |*byte, index| byte.* = @as(u8, @truncate(index * 31 / 7)) +% seed;
 }
 
 test "a file in missing folders with long non-ASCII names is written, listed, read back and deleted" {
@@ -284,6 +288,24 @@ const TestSaves = struct {
         try writeFile(try path(&buffer, number), &testContents(number), std.testing.allocator);
     }
 
+    fn delete(number: u8) !void {
+        var buffer: [64]u8 = undefined;
+        try deleteFile(try path(&buffer, number), std.testing.allocator);
+    }
+
+    fn sharesClustersWithTemporaryFile(number: u8) !bool {
+        var buffer: [64]u8 = undefined;
+        const save_path = try std.testing.allocator.dupeSentinel(u8, try path(&buffer, number), 0);
+        defer std.testing.allocator.free(save_path);
+        const temporary_path = try temporaryPath(save_path, std.testing.allocator);
+        defer std.testing.allocator.free(temporary_path);
+        const temporary_file_cluster = firstCluster(temporary_path) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        return temporary_file_cluster == try firstCluster(save_path);
+    }
+
     /// Checks that saves 1 to `last` are listed and complete.
     fn expectComplete(last: u8) !void {
         for (1..last + 1) |index| {
@@ -329,15 +351,20 @@ fn writesOfNextSave(older_count: u8) !usize {
     return image.writeCount() - writes_before;
 }
 
+/// Fails if `result` is an error that a fault of the disk image does not explain.
+fn succeedsDespiteFault(result: anyerror!void) !bool {
+    if (result) return true else |err| {
+        try std.testing.expectEqual(error.FatFsFailure, err);
+        return false;
+    }
+}
+
 fn expectSavesSurvive(older_count: u8, fault: DiskImage.Fault, successful_writes: usize) !void {
     const image = try imageWithSaves(older_count);
     defer image.deinit();
     const writes_before = image.writeCount();
     image.planFault(fault, successful_writes);
-    const reported_success = if (TestSaves.write(older_count + 1)) true else |err| failed: {
-        try std.testing.expectEqual(error.FatFsFailure, err);
-        break :failed false;
-    };
+    const reported_success = try succeedsDespiteFault(TestSaves.write(older_count + 1));
     const has_fault_occurred = image.writeCount() > writes_before + successful_writes;
     try std.testing.expect(has_fault_occurred);
     try image.remount();
@@ -370,4 +397,130 @@ test "a save that fails at any sector write damages no save and does not prevent
             }
         }
     }
+}
+
+test "deleting a save keeps a temporary file that does not share its clusters" {
+    const image = try imageWithSaves(1);
+    defer image.deinit();
+    const contents = testContents(2);
+    var buffer: [64]u8 = undefined;
+    const save_path = try TestSaves.path(&buffer, 1);
+    const temporary_path = try temporaryPath(save_path, std.testing.allocator);
+    defer std.testing.allocator.free(temporary_path);
+    try writeFile(temporary_path, &contents, std.testing.allocator);
+
+    try deleteFile(save_path, std.testing.allocator);
+    try image.remount();
+    try std.testing.expect(!try TestSaves.isListed(1));
+    try expectFile(temporary_path, &contents);
+}
+
+const Interruption = struct {
+    fault: DiskImage.Fault,
+    successful_writes: usize,
+};
+
+/// A save with number `older_count + 1` that fails at a sector write.
+const InterruptedSave = struct {
+    older_count: u8,
+    interruption: Interruption,
+
+    const filler_path = "0:/filler";
+
+    /// Returns an image with the older saves and what the interrupted save left. A filler takes all free clusters but one, which
+    /// is for a file written after a deletion that freed nothing.
+    fn createImage(self: InterruptedSave) !DiskImage {
+        const image = try imageWithSaves(self.older_count);
+        errdefer image.deinit();
+        image.planFault(self.interruption.fault, self.interruption.successful_writes);
+        _ = try succeedsDespiteFault(TestSaves.write(self.number()));
+        try image.remount();
+        try image.reserveClusters(filler_path, try image.freeClusterCount() - 1);
+        try image.remount();
+        return image;
+    }
+
+    fn number(self: InterruptedSave) u8 {
+        return self.older_count + 1;
+    }
+};
+
+const DeletionMeasurement = struct {
+    /// Whether the temporary file was on the clusters of the save before the deletion.
+    shares_clusters: bool,
+    write_count: usize,
+};
+
+/// Returns null if the interrupted save is not listed, so it cannot be deleted.
+fn measureDeletion(save: InterruptedSave) !?DeletionMeasurement {
+    const image = try save.createImage();
+    defer image.deinit();
+    if (!try TestSaves.isListed(save.number())) return null;
+    const shares_clusters = try TestSaves.sharesClustersWithTemporaryFile(save.number());
+    const writes_before = image.writeCount();
+    try TestSaves.delete(save.number());
+    return .{ .shares_clusters = shares_clusters, .write_count = image.writeCount() - writes_before };
+}
+
+fn expectFilesSurviveDeletion(save: InterruptedSave, deletion_interruption: ?Interruption) !void {
+    const image = try save.createImage();
+    defer image.deinit();
+    if (deletion_interruption) |interruption| {
+        const writes_before = image.writeCount();
+        image.planFault(interruption.fault, interruption.successful_writes);
+        const reported_success = try succeedsDespiteFault(TestSaves.delete(save.number()));
+        const has_fault_occurred = image.writeCount() > writes_before + interruption.successful_writes;
+        try std.testing.expect(has_fault_occurred);
+        try image.remount();
+        if (reported_success) try std.testing.expect(!try TestSaves.isListed(save.number()));
+    } else {
+        try TestSaves.delete(save.number());
+        try image.remount();
+    }
+
+    // FatFs takes clusters that were never used first. On the full volume, the other file gets all those the deletion freed.
+    const other_path = "0:/other";
+    const other_contents = try std.testing.allocator.alloc(u8, try image.freeClusterCount() * DiskImage.cluster_size);
+    defer std.testing.allocator.free(other_contents);
+    fillWithTestContents(other_contents, 200);
+    try writeFile(other_path, other_contents, std.testing.allocator);
+    try deleteFile(InterruptedSave.filler_path, std.testing.allocator);
+    try image.remount();
+
+    // The number is only free again once the save is deleted.
+    if (try TestSaves.isListed(save.number())) try TestSaves.delete(save.number());
+    try image.remount();
+    try TestSaves.write(save.number());
+    try image.remount();
+    try TestSaves.expectComplete(save.number());
+    try expectFile(other_path, other_contents);
+}
+
+test "deleting a save after an interrupted rename damages no other file, even if the deletion fails at any sector write" {
+    // `check` logs a warning for each simulated failure.
+    std.testing.log_level = .err;
+    var shared_count: usize = 0;
+    // The rename writes the new entry and removes the old one in different sectors, see the test of the interrupted saves.
+    for ([_]u8{ 12, 13 }) |older_count| {
+        const save_write_count = try writesOfNextSave(older_count);
+        for (std.enums.values(DiskImage.Fault)) |save_fault| {
+            for (0..save_write_count) |save_writes| {
+                const save: InterruptedSave = .{
+                    .older_count = older_count,
+                    .interruption = .{ .fault = save_fault, .successful_writes = save_writes },
+                };
+                errdefer std.debug.print("{any}\n", .{save});
+                const deletion = try measureDeletion(save) orelse continue;
+                if (deletion.shares_clusters) shared_count += 1;
+                try expectFilesSurviveDeletion(save, null);
+                for (std.enums.values(DiskImage.Fault)) |fault| {
+                    for (0..deletion.write_count) |successful_writes| {
+                        errdefer std.debug.print("deletion: {t} after {d} of {d} writes\n", .{ fault, successful_writes, deletion.write_count });
+                        try expectFilesSurviveDeletion(save, .{ .fault = fault, .successful_writes = successful_writes });
+                    }
+                }
+            }
+        }
+    }
+    try std.testing.expect(shared_count > 0);
 }
