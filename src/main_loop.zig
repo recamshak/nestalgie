@@ -401,19 +401,16 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         }
 
         pub fn readFile(self: *Self, path: []const u8, allocator: std.mem.Allocator) anyerror![]u8 {
-            for (self.written_files.items) |file| {
-                if (std.mem.eql(u8, file.path, path)) return allocator.dupe(u8, file.contents);
-            }
-            const folder = self.folderAt(std.fs.path.dirnamePosix(path).?) orelse return error.FileNotFound;
-            for (folder.files orelse return error.AccessDenied) |file| {
-                if (!std.mem.eql(u8, std.fs.path.basenamePosix(path), file.name)) continue;
-                return allocator.dupe(u8, file.contents orelse return error.AccessDenied);
-            }
-            return error.FileNotFound;
+            if (self.writtenFileIndex(path)) |index| return allocator.dupe(u8, self.written_files.items[index].contents);
+            const file = try self.providedFile(path) orelse return error.FileNotFound;
+            return allocator.dupe(u8, file.contents orelse return error.AccessDenied);
         }
 
+        /// Succeeds in an unreadable folder, so that a test notices a save written after its folder could not be listed.
         pub fn writeFile(self: *Self, path: []const u8, contents: []const u8) anyerror!void {
             if (self.write_error) |err| return err;
+            const provided_file = self.providedFile(path) catch null;
+            if (provided_file != null or self.writtenFileIndex(path) != null) return error.PathAlreadyExists;
             const allocator = std.testing.allocator;
             const path_copy = try allocator.dupe(u8, path);
             errdefer allocator.free(path_copy);
@@ -430,14 +427,24 @@ fn TestFrontendShowing(comptime scanlines: frontend_contract.ScanlineRange) type
         /// Only finds written files.
         pub fn deleteFile(self: *Self, path: []const u8) anyerror!void {
             if (self.delete_error) |err| return err;
-            for (self.written_files.items, 0..) |file, index| {
-                if (!std.mem.eql(u8, file.path, path)) continue;
-                std.testing.allocator.free(file.path);
-                std.testing.allocator.free(file.contents);
-                _ = self.written_files.orderedRemove(index);
-                return;
+            const index = self.writtenFileIndex(path) orelse return error.FileNotFound;
+            const file = self.written_files.orderedRemove(index);
+            std.testing.allocator.free(file.path);
+            std.testing.allocator.free(file.contents);
+        }
+
+        fn writtenFileIndex(self: *const Self, path: []const u8) ?usize {
+            for (self.written_files.items, 0..) |file, index| if (std.mem.eql(u8, file.path, path)) return index;
+            return null;
+        }
+
+        /// Fails if the folder is unreadable.
+        fn providedFile(self: *Self, path: []const u8) error{AccessDenied}!?File {
+            const folder = self.folderAt(std.fs.path.dirnamePosix(path).?) orelse return null;
+            for (folder.files orelse return error.AccessDenied) |file| {
+                if (std.mem.eql(u8, file.name, std.fs.path.basenamePosix(path))) return file;
             }
-            return error.FileNotFound;
+            return null;
         }
 
         fn folderAt(self: *Self, path: []const u8) ?Folder {
@@ -615,6 +622,23 @@ const record_a_presses = [_]u8{
     0xE6, 0x01, // INC $01
     0x4C, 0x00, 0xC1, // JMP $C100
 };
+
+test "the test frontend refuses to overwrite a file, like the frontend contract requires" {
+    var frontend: TestFrontend = .{ .folders = &.{.{ .path = "games", .files = &.{
+        .{ .name = "provided.sav", .contents = "first" },
+        .{ .name = "unreadable.sav", .contents = null },
+    } }} };
+    defer frontend.deinit();
+    try frontend.writeFile("games/written.sav", "first");
+
+    for ([_][]const u8{ "games/written.sav", "games/provided.sav" }) |path| {
+        try std.testing.expectError(error.PathAlreadyExists, frontend.writeFile(path, "second"));
+        const contents = try frontend.readFile(path, std.testing.allocator);
+        defer std.testing.allocator.free(contents);
+        try std.testing.expectEqualStrings("first", contents);
+    }
+    try std.testing.expectError(error.PathAlreadyExists, frontend.writeFile("games/unreadable.sav", "second"));
+}
 
 test "the menu lists only the .nes files, sorted without regard to case" {
     var system: TestSystem = undefined;
