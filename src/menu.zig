@@ -94,8 +94,9 @@ pub fn load(self: *Menu, frontend: anytype) void {
     };
     self.listing.filterFiles(isGame);
     self.listing.filterFolders(isVisible);
-    std.mem.sort([]const u8, self.listing.folders.items, @as(usize, 0), isListedBefore);
-    std.mem.sort([]const u8, self.listing.files.items, game_extension.len, isListedBefore);
+    // The code of `std.mem.sort` takes about 18 KB of the internal RAM of the ESP32-S3.
+    std.sort.heap([]const u8, self.listing.folders.items, @as(usize, 0), isListedBefore);
+    std.sort.heap([]const u8, self.listing.files.items, game_extension.len, isListedBefore);
 }
 
 /// File name of the highlighted game, or null if a game is not highlighted. Valid until the next `load`.
