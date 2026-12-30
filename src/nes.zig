@@ -150,10 +150,11 @@ pub fn Nes(comptime Frontend: type) type {
             return &self.cartridge.ppu_memory;
         }
 
-        /// Initializes in place because components keep pointers into `self`. The game writes its samples to `audio`,
-        /// after those it already holds.
+        /// Starts the game from a cold start, with blank cartridge RAM. Initializes in place because components keep
+        /// pointers into `self`. The game writes its samples to `audio`, after those it already holds.
         pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) void {
             self.initWithRegisters(frontend, self.powerOnRegisters(frontend, cartridge, audio));
+            self.cartridge.clearMemories();
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));
             self.cpu.pc = (pc_hi << 8) | pc_lo;
@@ -555,6 +556,20 @@ test "PPU writes to CHR-RAM land in caller-owned cartridge memory" {
     system.nes.run_one_frame(.draw, .{});
 
     try std.testing.expectEqual(@as(u8, 0x5A), system.cartridge_memory.chr_ram[0]);
+}
+
+test "a cold start finds the cartridge RAM of the previous game blank" {
+    const rom = buildRom(4, 1, &.{ 0x4C, 0x00, 0xC1 }); // JMP *
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    const memory = &system.cartridge_memory;
+    @memset(std.mem.asBytes(memory), 0x5A);
+
+    system.nes.init(&system.frontend, try Cartridge.load(&rom, memory), &system.audio);
+
+    try std.testing.expect(std.mem.allEqual(u8, &memory.chr_ram, 0));
+    try std.testing.expect(std.mem.allEqual(u8, &memory.vram, 0));
+    try std.testing.expect(std.mem.allEqual(u8, &memory.prg_ram, 0));
 }
 
 test "the CPU executes code in RAM" {

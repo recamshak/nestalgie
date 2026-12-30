@@ -106,6 +106,16 @@ pub const Cartridge = struct {
         }
     }
 
+    /// Clears the memories that the cartridge has.
+    pub fn clearMemories(self: *Cartridge) void {
+        @memset(self.ppu_memory.vram, 0);
+        if (self.ppu_memory.chrRam()) |chr_ram| @memset(chr_ram, 0);
+        switch (self.mapper) {
+            .mmc3 => |*mmc3| @memset(mmc3.prg_ram, 0),
+            .nrom, .uxrom, .cnrom, .axrom => {},
+        }
+    }
+
     /// The PPU calls this once per scanline that fetches patterns.
     pub fn clockScanlineCounter(self: *Cartridge) void {
         switch (self.mapper) {
@@ -121,7 +131,8 @@ pub const Cartridge = struct {
         };
     }
 
-    /// `rom` is an iNES image. It must outlive the `Cartridge`.
+    /// `rom` is an iNES image. It must outlive the `Cartridge`. The contents of `memory` do not change, because they can
+    /// still belong to a running game.
     pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
         const ines = try INes.parse(rom);
         const mapper: Mapper = switch (ines.mapper_number) {

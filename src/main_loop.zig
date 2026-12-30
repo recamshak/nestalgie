@@ -122,7 +122,6 @@ pub fn MainLoop(comptime Frontend: type) type {
             if (save) |bytes| {
                 try self.nes.initFromSave(self.frontend, cartridge, &self.audio, rom, bytes);
             } else {
-                self.cartridge_memory = .{};
                 self.nes.init(self.frontend, cartridge, &self.audio);
             }
 
@@ -1123,30 +1122,6 @@ test "the menu opens in the starting folder if the running game is outside it" {
 
     try system.expectLine(0, "My games");
     try system.expectSelected(2, "a");
-}
-
-test "choosing a game again starts it with cleared RAM" {
-    const rom = buildRom(4, 1, &.{
-        0xAD, 0x00, 0x60, 0x85, 0x00, // LDA $6000; STA $00
-        0xE6, 0x01, // INC $01
-        0xA9, 0x5A, 0x8D, 0x00, 0x60, // LDA #$5A; STA $6000
-        0x4C, 0x0C, 0xC1, // JMP *
-    });
-    var system: TestSystem = undefined;
-    system.openMenu(&.{.{ .name = "a.nes", .contents = &rom }});
-    defer system.deinit();
-    system.press(.{ .a = 1 });
-    const memory = &system.main_loop.cartridge_memory;
-    try std.testing.expectEqual(0x5A, memory.prg_ram[0]);
-    memory.chr_ram[0] = 0x5A;
-    memory.vram[0] = 0x5A;
-
-    system.press(select_start);
-    system.press(.{ .a = 1 });
-
-    try std.testing.expectEqualSlices(u8, &.{ 0, 1 }, system.main_loop.nes.internal_ram[0..2]);
-    try std.testing.expectEqual(0, memory.chr_ram[0]);
-    try std.testing.expectEqual(0, memory.vram[0]);
 }
 
 test "after a failed load the current game resumes, and another game can replace it" {

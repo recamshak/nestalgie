@@ -104,7 +104,6 @@ pub fn run(rom: []const u8) noreturn {
 
 fn measure(rom: []const u8, scenario: Scenario) FrameCosts {
     frontend = .{ .input = scenario.input };
-    cartridge_memory = .{};
     const cartridge = nestalgie.Cartridge.load(rom, &cartridge_memory) catch |err|
         std.debug.panic("cannot load the ROM: {t}", .{err});
     audio = .init(&frontend, c.CONFIG_NESTALGIE_AUDIO_SAMPLE_RATE, &frontend.audio_buffer);
