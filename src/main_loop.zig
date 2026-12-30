@@ -67,9 +67,9 @@ pub fn MainLoop(comptime Frontend: type) type {
             self.allocator.free(self.rom_path);
         }
 
-        /// Opens the menu in the starting folder. A running game is frozen.
+        /// A running game is frozen and highlighted in the menu.
         pub fn openMenu(self: *Self) void {
-            self.menu.open(self.frontend, self.isGameLoaded());
+            self.menu.open(self.frontend, if (self.isGameLoaded()) self.rom_path else null);
             self.switchTo(.menu);
         }
 
@@ -989,13 +989,19 @@ test "the menu and the resumed game receive no buttons until all of them are rel
     try std.testing.expectEqual(1, ram[0]);
 }
 
-test "Select+Start opens the menu in the starting folder and resumes from any folder" {
+test "Select+Start highlights the running game in its folder, and resumes it from any folder" {
     const rom = buildRom(0, 1, &record_a_presses);
+    var names: [30][6]u8 = undefined;
+    var files: [30]TestFrontend.File = undefined;
+    for (&names, &files, 0..) |*name, *file, i| {
+        file.* = .{ .name = try std.fmt.bufPrint(name, "{d:0>2}.nes", .{i}), .contents = &rom };
+    }
     var system: TestSystem = undefined;
     system.openMenuWithFolders(&.{
         .{ .path = "games" },
         .{ .path = "games/a" },
-        .{ .path = "games/b", .files = &.{.{ .name = "mario.nes", .contents = &rom }} },
+        .{ .path = "games/b", .files = &files },
+        .{ .path = "games/b/nested" },
     });
     defer system.deinit();
     system.press(select_start);
@@ -1003,20 +1009,38 @@ test "Select+Start opens the menu in the starting folder and resumes from any fo
     system.press(.{ .down = 1 });
     try system.expectLine(27, "A: open  L/R: page");
     system.press(.{ .a = 1 });
+    for (0..28) |_| system.press(.{ .down = 1 });
     system.press(.{ .a = 1 });
 
     system.press(select_start);
+    try system.expectLine(0, "b");
+    try system.expectSelected(25, "27");
+    try system.expectLine(27, "A:start B:up Sel+Start:resume");
+    system.press(.{ .b = 1 });
     try system.expectLine(0, "My games");
     try system.expectSelected(2, "a/");
     try system.expectLine(27, "A:open Sel+Start:resume");
-    system.press(.{ .b = 1 });
-    try std.testing.expectEqual(.menu, system.main_loop.screen);
-    system.press(.{ .down = 1 });
-    system.press(.{ .a = 1 });
-    try system.expectLine(0, "b");
-    try system.expectLine(27, "A:start B:up Sel+Start:resume");
     system.press(select_start);
     try std.testing.expectEqual(.game, system.main_loop.screen);
+    system.press(select_start);
+    try system.expectSelected(25, "27");
+}
+
+test "the menu opens in the starting folder if the running game is outside it" {
+    const rom = buildRom(0, 1, &record_a_presses);
+    var system: TestSystem = undefined;
+    system.init(&.{
+        .{ .path = "games", .files = &.{ .{ .name = "a.nes" }, .{ .name = "mario.nes" } } },
+        .{ .path = "games 2", .files = &.{.{ .name = "mario.nes", .contents = &rom }} },
+    });
+    defer system.deinit();
+    try system.main_loop.startGame("games 2/mario.nes");
+    system.hold(.{}, 1);
+
+    system.press(select_start);
+
+    try system.expectLine(0, "My games");
+    try system.expectSelected(2, "a");
 }
 
 test "choosing a game again starts it with cleared RAM" {
@@ -1171,6 +1195,7 @@ test "a save loads while another game is running, and saving afterwards numbers 
     try std.testing.expectEqual(0x22, ram[2]);
 
     system.press(select_start);
+    system.press(.{ .up = 1 });
     system.openSaves();
     system.press(start);
     try std.testing.expectEqual(.game, system.main_loop.screen);
@@ -1210,9 +1235,9 @@ test "the save hints depend on the running game and on the highlighted entry" {
     try system.expectLine(26, "Start:saves");
     system.press(.{ .a = 1 });
     system.press(select_start);
-    try system.expectLine(26, "Sel:save");
-    system.press(.{ .down = 1 });
     try system.expectLine(26, "Sel:save  Start:saves");
+    system.press(.{ .up = 1 });
+    try system.expectLine(26, "Sel:save");
 }
 
 test "Select+Start never saves or loads, whichever button is pressed or released first" {
@@ -1516,7 +1541,6 @@ test "after a deletion, the browser shows the next older save, then the next new
     defer system.deinit();
     system.press(.{ .down = 1 });
     saveTimes(&system, 5);
-    system.press(.{ .down = 1 });
     system.openSaves();
     const files = &system.frontend.written_files;
 

@@ -28,11 +28,17 @@ pub fn main(init: std.process.Init) !void {
     defer main_loop.deinit();
 
     if (args.len == 2) {
-        main_loop.startGame(args[1]) catch |err| std.process.fatal("cannot start '{s}': {t}", .{ args[1], err });
+        main_loop.startGame(try menuPath(arena, args[1])) catch |err| std.process.fatal("cannot start '{s}': {t}", .{ args[1], err });
     } else {
         main_loop.openMenu();
     }
     main_loop.run();
+}
+
+/// The menu only finds the running game if its path starts with the path of the starting folder.
+fn menuPath(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
+    if (std.fs.path.isAbsolute(path) or std.mem.startsWith(u8, path, "./") or std.mem.startsWith(u8, path, "../")) return path;
+    return std.mem.concat(arena, u8, &.{ "./", path });
 }
 
 /// Falls back to the path in the root folder, and to a dot when the working directory was deleted.

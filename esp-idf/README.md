@@ -63,7 +63,7 @@ The pad reconnects on its own after the board restarts, and when Home turns the 
 | Plus | Start |
 | D-pad, left stick | D-pad |
 
-The left stick is ignored while the D-pad is pressed. Minus and Plus together open the menu in the root folder of the SD card and resume the game. **Do not hold Minus and Plus for 5 seconds. This changes the dead zone setting of the pad.**
+The left stick is ignored while the D-pad is pressed. Minus and Plus together open the menu, which highlights the running game, and resume the game. **Do not hold Minus and Plus for 5 seconds. This changes the dead zone setting of the pad.**
 
 Losing the pad during a game opens the menu. It takes the firmware about 4 seconds to notice that the pad was turned off or is out of range.
 

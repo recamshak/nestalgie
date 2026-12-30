@@ -72,11 +72,39 @@ pub fn currentPath(self: *const Menu) []const u8 {
     return if (self.inSubfolder()) self.subfolder_path.items else self.starting_folder.path;
 }
 
-/// Shows the starting folder.
-pub fn open(self: *Menu, frontend: anytype, is_game_loaded: bool) void {
+/// Highlights the current game. Shows the starting folder without a current game, or if the game is outside that folder.
+pub fn open(self: *Menu, frontend: anytype, current_game_path: ?[]const u8) void {
     self.subfolder_path.clearRetainingCapacity();
-    self.is_game_loaded = is_game_loaded;
+    self.is_game_loaded = current_game_path != null;
+    if (current_game_path) |path| self.enterFolderOf(path) catch |err| {
+        std.log.warn("cannot open the folder of '{s}': {t}", .{ path, err });
+    };
     self.load(frontend);
+    if (current_game_path) |path| self.selectGame(path);
+}
+
+fn enterFolderOf(self: *Menu, game_path: []const u8) !void {
+    const folder_path = std.fs.path.dirnamePosix(game_path) orelse return;
+    const path_in_starting_folder = std.mem.cutPrefix(u8, folder_path, self.starting_folder.path) orelse return;
+    if (!std.mem.startsWith(u8, path_in_starting_folder, "/")) return;
+    try self.subfolder_path.appendSlice(self.allocator, folder_path);
+}
+
+/// Keeps the selection if the current folder does not list the game.
+fn selectGame(self: *Menu, path: []const u8) void {
+    const folder_path = std.fs.path.dirnamePosix(path) orelse return;
+    if (!std.mem.eql(u8, folder_path, self.currentPath())) return;
+    const file_name = std.fs.path.basenamePosix(path);
+    for (self.listing.files.items, self.listing.folders.items.len..) |listed_name, index| {
+        if (!std.mem.eql(u8, listed_name, file_name)) continue;
+        self.selected = index;
+        self.scrollToSelected();
+        return;
+    }
+}
+
+fn scrollToSelected(self: *Menu) void {
+    self.first_visible = std.math.clamp(self.first_visible, (self.selected + 1) -| page_size, self.selected);
 }
 
 /// Reads the current folder and selects its first entry.
@@ -182,7 +210,7 @@ pub fn update(self: *Menu, buttons: Controller.Status) Action {
         self.selected = @min(self.selected + page_size, last);
         self.first_visible = @min(self.first_visible + page_size, last_first_visible);
     }
-    self.first_visible = std.math.clamp(self.first_visible, (self.selected + 1) -| page_size, self.selected);
+    self.scrollToSelected();
     return .none;
 }
 
