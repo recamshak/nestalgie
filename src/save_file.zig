@@ -101,9 +101,11 @@ const TestGame = struct {
         .{ .mapper = 4, .chr = .chr_rom },
         .{ .mapper = 4, .chr = .chr_ram },
         .{ .mapper = 7, .chr = .chr_ram },
+        .{ .mapper = 23, .chr = .chr_rom },
     };
     const mmc1_board: Board = .{ .mapper = 1, .chr = .chr_ram };
     const mmc3_board: Board = .{ .mapper = 4, .chr = .chr_ram };
+    const vrc2b_board: Board = .{ .mapper = 23, .chr = .chr_rom };
 
     const reset_address = 0xE100;
 
@@ -186,6 +188,13 @@ const TestGame = struct {
         0xA5, 0x00, 0x4A, 0x8D, 0x00, 0xA0, // LDA $00; LSR; STA $A000
         0x8D, 0x00, 0xC0, 0x8D, 0x01, 0xE0, // STA $C000; STA $E001
     } ++ prg_ram_routine;
+    const vrc2b_routine = [_]u8{
+        0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
+        0x8D, 0x00, 0xB0, 0x8D, 0x03, 0xE0, // STA $B000; STA $E003
+        0x4A, 0x8D, 0x00, 0xA0, // LSR; STA $A000
+        0x8D, 0x00, 0x90, // STA $9000
+        0x8D, 0x01, 0xB0, 0x8D, 0x02, 0xE0, // STA $B001; STA $E002
+    } ++ prg_ram_routine;
     const prg_ram_routine = [_]u8{
         0xA6, 0x00, 0xA5, 0x11, 0x9D, 0x00, 0x60, // LDX $00; LDA $11; STA $6000,X
         0x7D, 0x01, 0x60, 0x85, 0x11, // ADC $6001,X; STA $11
@@ -201,7 +210,7 @@ const TestGame = struct {
         game.chr_len = if (board.chr == .chr_rom) chr_bank_count * chr_bank_len else 0;
         var random: std.Random.DefaultPrng = .init(board.mapper);
         random.fill(game.storage[16..]);
-        game.storage[0..8].* = "NES\x1A".* ++ [4]u8{ prg_bank_count, @intCast(game.chr_len / chr_bank_len), board.mapper << 4, 0 };
+        game.storage[0..8].* = "NES\x1A".* ++ [4]u8{ prg_bank_count, @intCast(game.chr_len / chr_bank_len), board.mapper << 4, board.mapper & 0xF0 };
         for (0..prg_bank_count) |bank_index| {
             const bank = game.storage[16 + bank_index * prg_bank_len ..][0..prg_bank_len];
             place(bank, reset_address, &reset_program);
@@ -211,6 +220,7 @@ const TestGame = struct {
             place(bank, mapper_address, switch (board.mapper) {
                 1 => &mmc1_routine,
                 4 => &mmc3_routine,
+                23 => &vrc2b_routine,
                 else => &single_register_routine,
             });
             for ([_]u16{ nmi_address, reset_address, irq_address }, 0..) |address, index| {
@@ -335,6 +345,15 @@ test "the test game covers the state that is hard to restore" {
     try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
     runFrames(&system, 73);
     try testing.expect(mmc1.shift_register != MMC1.empty_shift_register and mmc1.chr_mode == .switchable_4kb);
+
+    const vrc2b_game: TestGame = .init(TestGame.vrc2b_board);
+    try system.init(vrc2b_game.rom());
+    runFrames(&system, 77);
+
+    const vrc2b = &nes.cartridge.mapper.vrc2b;
+    try testing.expect(vrc2b.prg_banks[0] > 1 and vrc2b.prg_banks[1] > 1);
+    try testing.expect(vrc2b.chr_banks[0] > 7 and vrc2b.chr_banks[7] > 7);
+    try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
 }
 
 test "a save made at one sample rate loads at another and the CPU sees the same" {
@@ -441,7 +460,7 @@ test "a change to the layout of the state needs a new format version" {
         }
     }
     // Increase `format_version` whenever the second value changes, unless only the values of this test changed.
-    try testing.expectEqualDeep(.{ 1, 2347209563 }, .{ format_version, layout.final() });
+    try testing.expectEqualDeep(.{ 1, 329001359 }, .{ format_version, layout.final() });
 }
 
 /// Gives every flag a different sequence of values over all rounds, so that no two flags can be swapped unnoticed.
@@ -567,6 +586,10 @@ fn fillWithDistinctValues(system: *HeadlessNes, flag_pattern: FlagPattern) void 
             mmc3.bank_select = @bitCast(@as(u8, 0xC5));
             mmc3.bank_registers = .{ 10, 11, 12, 13, 14, 15, 16, 17 };
             mmc3.scanline_counter = .{ .value = 18, .reload_value = 19, .reload_requested = flags.next(), .irq_enabled = flags.next(), .irq = flags.next() };
+        },
+        .vrc2b => |*vrc2b| {
+            vrc2b.prg_banks = .{ 0x15, 0x16 };
+            vrc2b.chr_banks = .{ 20, 21, 22, 23, 24, 25, 26, 27 };
         },
         inline else => |*mapper| mapper.selected_bank = 13,
     }

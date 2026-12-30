@@ -5,6 +5,7 @@ const UXROM = @import("mapper/uxrom.zig").UXROM;
 const CNROM = @import("mapper/cnrom.zig").CNROM;
 const AXROM = @import("mapper/axrom.zig").AXROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
+const VRC2b = @import("mapper/vrc2b.zig").VRC2b;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
@@ -33,6 +34,7 @@ pub const Cartridge = struct {
         cnrom: CNROM,
         mmc3: MMC3,
         axrom: AXROM,
+        vrc2b: VRC2b,
     };
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
@@ -59,6 +61,7 @@ pub const Cartridge = struct {
         switch (self.mapper) {
             .mmc1 => |*mmc1| mmc1.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
+            .vrc2b => |*vrc2b| vrc2b.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
             .axrom => |*axrom| axrom.write_u8(value, &self.prg_windows, &self.ppu_memory),
             .cnrom => |*cnrom| cnrom.write_u8(value, &self.ppu_memory),
@@ -96,7 +99,7 @@ pub const Cartridge = struct {
             inline else => |*mapper| mapper.prgWindows(),
         };
         switch (self.mapper) {
-            inline .mmc1, .cnrom, .mmc3 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
+            inline .mmc1, .cnrom, .mmc3, .vrc2b => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
             .nrom, .uxrom, .axrom => {},
         }
         self.ppu_memory.setMirroring(mirroring);
@@ -122,14 +125,14 @@ pub const Cartridge = struct {
     pub fn clockScanlineCounter(self: *Cartridge) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
-            .nrom, .mmc1, .uxrom, .cnrom, .axrom => {},
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => {},
         }
     }
 
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.irq(),
-            .nrom, .mmc1, .uxrom, .cnrom, .axrom => false,
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => false,
         };
     }
 
@@ -144,6 +147,7 @@ pub const Cartridge = struct {
             3 => .{ .cnrom = .{ .prg_rom = ines.prg_rom } },
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
+            23 => .{ .vrc2b = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             else => return CartridgeError.UnsupportedMapper,
         };
         const mirroring = if (mapper == .axrom) AXROM.power_on_mirroring else ines.mirroring;
@@ -365,6 +369,69 @@ test "bits 0 and 1 of the MMC1 control register select the nametable mirroring" 
     const cases = [_][4]u8{ .{ 1, 1, 1, 1 }, .{ 2, 2, 2, 2 }, .{ 1, 2, 1, 2 }, .{ 1, 1, 2, 2 } };
     for (cases, 0..) |nametables, mirroring| {
         writeMmc1Register(&cartridge, 0x8000, 0b0_11_00 | @as(u5, @intCast(mirroring)));
+        try expectNametables(nametables, &cartridge);
+    }
+}
+
+test "VRC2b switches 8 KB of PRG-ROM at $8000 and $A000 and keeps the last 16 KB at $C000" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(23, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectPrgRomBanks(.{ 0, 1, 14, 15 }, &cartridge);
+
+    cartridge.write_u8(0x8FFF, 13);
+    try expectPrgRomBanks(.{ 13, 1, 14, 15 }, &cartridge);
+    // Bank 23 wraps around to bank 7.
+    cartridge.write_u8(0xAFFF, 23);
+    try expectPrgRomBanks(.{ 13, 7, 14, 15 }, &cartridge);
+}
+
+test "VRC2b loads the low and the high half of each 1 KB CHR bank number separately" {
+    var chr_rom: [16 * ppu_memory.chr_size]u8 = undefined;
+    numberChrBanks(&chr_rom);
+    var rom = buildRomWithNumberedBanks(23, 2) ++ chr_rom;
+    rom[5] = 16;
+    var memory: Cartridge.Memory = .{};
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectChrBanks(.{ 0, 1, 2, 3, 4, 5, 6, 7 }, &cartridge);
+
+    const RegisterWrite = struct { address: u16, value: u8 };
+    // The upper four bits of a value and the bits 2 to 11 of an address are ignored.
+    const low_halves = [_]RegisterWrite{
+        .{ .address = 0xB000, .value = 0xF8 },
+        .{ .address = 0xB002, .value = 0x9 },
+        .{ .address = 0xC000, .value = 0xA },
+        .{ .address = 0xC002, .value = 0xB },
+        .{ .address = 0xD000, .value = 0xC },
+        .{ .address = 0xD002, .value = 0xD },
+        .{ .address = 0xE000, .value = 0xE },
+        .{ .address = 0xEFFE, .value = 0xF },
+    };
+    for (low_halves) |write| cartridge.write_u8(write.address, write.value);
+    try expectChrBanks(.{ 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F }, &cartridge);
+
+    // Bank $8F wraps around to bank $0F.
+    const high_halves = [_]RegisterWrite{
+        .{ .address = 0xB001, .value = 0xF1 },
+        .{ .address = 0xB003, .value = 2 },
+        .{ .address = 0xC001, .value = 3 },
+        .{ .address = 0xC003, .value = 4 },
+        .{ .address = 0xD001, .value = 5 },
+        .{ .address = 0xD003, .value = 6 },
+        .{ .address = 0xE001, .value = 7 },
+        .{ .address = 0xEFFF, .value = 8 },
+    };
+    for (high_halves) |write| cartridge.write_u8(write.address, write.value);
+    try expectChrBanks(.{ 0x18, 0x29, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E, 0x0F }, &cartridge);
+}
+
+test "bit 0 of the VRC2b register at $9000 selects the nametable mirroring" {
+    var memory: Cartridge.Memory = .{};
+    numberNametables(&memory);
+    const rom = buildRomWithNumberedBanks(23, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    for ([_]u16{ 0x9000, 0x9FFF }, [_]u8{ 0xFF, 0xFE }, [_][4]u8{ .{ 1, 1, 2, 2 }, .{ 1, 2, 1, 2 } }) |address, value, nametables| {
+        cartridge.write_u8(address, value);
         try expectNametables(nametables, &cartridge);
     }
 }

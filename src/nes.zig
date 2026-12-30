@@ -424,8 +424,8 @@ test "UxROM switches PRG banks of a read-only ROM" {
     try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
 }
 
-test "PRG-RAM of MMC1 and MMC3 is writable, readable and a source of OAM DMA" {
-    inline for (.{ 1, 4 }) |mapper| {
+test "PRG-RAM of MMC1, MMC3 and VRC2b is writable, readable and a source of OAM DMA" {
+    inline for (.{ 1, 4, 23 }) |mapper| {
         const rom = buildRom(mapper, 2, &.{
             0xA9, 0x5A, 0x8D, 0x03, 0x7F, // LDA #$5A; STA $7F03
             0xAD, 0x03, 0x7F, 0x85, 0x00, // LDA $7F03; STA $00
