@@ -5,6 +5,7 @@ const Controller = @import("./controller.zig");
 const font = @import("./font.zig");
 const frontend_contract = @import("./frontend.zig");
 const FolderListing = frontend_contract.FolderListing;
+const ShortcutButton = @import("./button_gestures.zig").ShortcutButton;
 const text_grid = @import("./text_grid.zig");
 const line_length = text_grid.line_length;
 
@@ -33,6 +34,10 @@ pub const Action = union(enum) {
     reload,
     /// File name of the game to start. Valid until the next `load`.
     start: []const u8,
+    /// Save the running game.
+    save,
+    /// File name of the game whose saves to browse. Valid until the next `load`.
+    browse_saves: []const u8,
 };
 
 const Entry = union(enum) {
@@ -53,7 +58,7 @@ message: ?Line = null,
 saved_message_buffer: ["Saved ".len + max_line_bytes + " #".len + std.fmt.count("{d}", .{std.math.maxInt(u32)})]u8 = undefined,
 selected: usize = 0,
 first_visible: usize = 0,
-/// Whether the hints mention resuming and saving the current game.
+/// Whether there is a running game to resume or save.
 is_game_loaded: bool = false,
 
 /// The slices of `starting_folder` must outlive the menu.
@@ -136,7 +141,7 @@ pub fn load(self: *Menu, frontend: anytype) void {
 }
 
 /// File name of the highlighted game, or null if a game is not highlighted. Valid until the next `load`.
-pub fn selectedGame(self: *const Menu) ?[]const u8 {
+fn selectedGame(self: *const Menu) ?[]const u8 {
     if (self.entryCount() == 0) return null;
     return switch (self.entry(self.selected)) {
         .game => |file_name| file_name,
@@ -154,6 +159,11 @@ pub fn showSaved(self: *Menu, game_name: []const u8, number: u32) void {
 
 pub fn showSaveError(self: *Menu, err: anyerror) void {
     self.message = .{ .text = if (err == error.SdCardFull) "SD card full" else "Cannot save" };
+}
+
+/// Shows the button hints again.
+pub fn clearMessage(self: *Menu) void {
+    self.message = null;
 }
 
 /// Shows why a game or a save cannot be started.
@@ -178,7 +188,15 @@ pub fn startErrorMessage(err: anyerror) []const u8 {
     };
 }
 
-/// `pressed` holds the new presses. Select and Start are left to `MainLoop`.
+/// What the release of Select or Start asks for.
+pub fn shortcutAction(self: *const Menu, released: ShortcutButton) Action {
+    return switch (released) {
+        .select => if (self.is_game_loaded) .save else .none,
+        .start => if (self.selectedGame()) |file_name| .{ .browse_saves = file_name } else .none,
+    };
+}
+
+/// `pressed` holds the new presses. `shortcutAction` handles Select and Start.
 pub fn update(self: *Menu, pressed: Controller.Status) Action {
     if (pressed == Controller.Status{}) return .none;
     self.message = null;

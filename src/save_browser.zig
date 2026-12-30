@@ -1,11 +1,10 @@
 //! Shows the saves of one game as full-size screenshots and lets the player load or delete them with the controller.
 //! It holds only the displayed save in memory.
 const std = @import("std");
-const Controller = @import("./controller.zig");
+const ButtonGestures = @import("./button_gestures.zig");
 const SaveFolder = @import("./save_folder.zig");
 const save_file = @import("./save_file.zig");
 const screenshot_view = @import("./screenshot_view.zig");
-const ShortcutButton = @import("./button_gestures.zig").ShortcutButton;
 const startErrorMessage = @import("./menu.zig").startErrorMessage;
 const text_grid = @import("./text_grid.zig");
 
@@ -13,8 +12,6 @@ const SaveBrowser = @This();
 
 pub const Action = enum {
     none,
-    /// Hides the buttons that are still down, so that their release does nothing either.
-    wait_for_release,
     close,
     load,
 };
@@ -69,9 +66,16 @@ fn readRomCrc32(frontend: anytype, allocator: std.mem.Allocator, rom_path: []con
     return save_file.romCrc32(rom);
 }
 
-/// Runs once per frame. `pressed` holds the new presses, and `released` the shortcut button released in this frame.
-pub fn update(self: *SaveBrowser, frontend: anytype, pressed: Controller.Status, released: ?ShortcutButton) Action {
-    if (self.is_confirming_deletion) return self.updateConfirmation(frontend, pressed);
+/// Runs once per frame. `released` is the shortcut button released in this frame.
+pub fn update(self: *SaveBrowser, frontend: anytype, gestures: *ButtonGestures, released: ?ButtonGestures.ShortcutButton) Action {
+    const pressed = gestures.takePresses();
+    if (self.is_confirming_deletion) {
+        if (pressed.a == 0 and pressed.b == 0) return .none;
+        self.is_confirming_deletion = false;
+        // Select or Start can still be down, and its release must not act on the save.
+        gestures.waitForRelease();
+        return if (pressed.b == 1) .none else self.deleteDisplayedSave(frontend);
+    }
     if (released) |button| switch (button) {
         .select => {
             self.failure_message = null;
@@ -90,23 +94,17 @@ pub fn update(self: *SaveBrowser, frontend: anytype, pressed: Controller.Status,
     return .none;
 }
 
-fn updateConfirmation(self: *SaveBrowser, frontend: anytype, pressed: Controller.Status) Action {
-    if (pressed.a == 0 and pressed.b == 0) return .none;
-    self.is_confirming_deletion = false;
-    return if (pressed.b == 1) .wait_for_release else self.deleteDisplayedSave(frontend);
-}
-
 fn deleteDisplayedSave(self: *SaveBrowser, frontend: anytype) Action {
     const number = self.numbers.items[self.displayed];
     self.folder.delete(frontend, number) catch |err| {
         std.log.warn("cannot delete save {d} of '{s}': {t}", .{ number, self.rom_path, err });
         self.failure_message = "Cannot delete";
-        return .wait_for_release;
+        return .none;
     };
     _ = self.numbers.orderedRemove(self.displayed);
     if (self.numbers.items.len == 0) return .close;
     self.display(frontend, @min(self.displayed, self.numbers.items.len - 1));
-    return .wait_for_release;
+    return .none;
 }
 
 fn loadAction(self: *const SaveBrowser) Action {

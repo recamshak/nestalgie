@@ -133,10 +133,8 @@ pub fn MainLoop(comptime Frontend: type) type {
                 switch (self.screen) {
                     .menu => if (self.save_browser) |*browser|
                         self.runSaveBrowserFrame(browser, input.released_shortcut)
-                    else if (input.released_shortcut == .select and self.isGameLoaded())
-                        self.runSaveFrame()
                     else
-                        self.runMenuFrame(input.released_shortcut == .start),
+                        self.runMenuFrame(input.released_shortcut),
                     .game => self.nes.runFrontendFrame(input.held),
                 }
             }
@@ -149,21 +147,23 @@ pub fn MainLoop(comptime Frontend: type) type {
             }
         }
 
-        fn runMenuFrame(self: *Self, opens_saves: bool) void {
+        fn runMenuFrame(self: *Self, released: ?ButtonGestures.ShortcutButton) void {
+            const shortcut_action: Menu.Action = if (released) |button| self.menu.shortcutAction(button) else .none;
+            // The frame that saves the game takes the place of this one.
+            if (shortcut_action == .save) return self.runSaveFrame();
             if (self.frontend.drawNextFrame()) {
                 self.menu.draw(self.frontend, self.gestures.is_controller_connected);
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            if (opens_saves) {
-                if (self.menu.selectedGame()) |file_name| self.openSaveBrowser(file_name) catch |err| {
+            const action = if (shortcut_action == .none) self.menu.update(self.gestures.takePresses()) else shortcut_action;
+            switch (action) {
+                .none => {},
+                .save => unreachable, // `Menu.update` never returns it.
+                .browse_saves => |file_name| self.openSaveBrowser(file_name) catch |err| {
                     std.log.warn("cannot browse the saves of '{s}': {t}", .{ file_name, err });
                     self.menu.showStartError(err);
-                };
-                return;
-            }
-            switch (self.menu.update(self.gestures.takePresses())) {
-                .none => {},
+                },
                 .reload => self.menu.load(self.frontend),
                 .start => |file_name| self.startFromMenu(file_name) catch |err| {
                     std.log.warn("cannot start '{s}': {t}", .{ file_name, err });
@@ -182,7 +182,7 @@ pub fn MainLoop(comptime Frontend: type) type {
             const path = try self.pathInMenu(file_name);
             defer self.allocator.free(path);
             self.save_browser = try .init(self.frontend, self.allocator, path);
-            self.menu.message = null;
+            self.menu.clearMessage();
             self.gestures.waitForRelease();
         }
 
@@ -197,9 +197,8 @@ pub fn MainLoop(comptime Frontend: type) type {
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
-            switch (browser.update(self.frontend, self.gestures.takePresses(), released)) {
+            switch (browser.update(self.frontend, &self.gestures, released)) {
                 .none => {},
-                .wait_for_release => self.gestures.waitForRelease(),
                 .close => self.switchTo(.menu),
                 .load => self.replaceGame(browser.rom_path, browser.save) catch |err| {
                     std.log.warn("cannot load a save of '{s}': {t}", .{ browser.rom_path, err });
