@@ -36,6 +36,7 @@
 #include "esp_memory_utils.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "fatfs_options.h"
 #include "ff.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

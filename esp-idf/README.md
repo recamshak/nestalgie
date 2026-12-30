@@ -75,13 +75,15 @@ The SD card needs a FAT32 volume in its first partition. The firmware opens a me
 
 Select in the menu saves the running game, and Start opens the saves of the highlighted game as screenshots, newest first. Down shows an older save and Up a newer one, A or Start loads the displayed save, and B goes back to the list. Select deletes the displayed save after a confirmation with A, and B cancels. The saves of a game are in the folder `.save/<file name of the ROM without extension>/` next to its ROM, for example `/action/.save/Castlevania/3.sav` for `/action/Castlevania.nes`. The highest number is the newest save. The SDL frontend uses the same folders and files, so saves can be copied between the card and a computer. A `.tmp` file in such a folder is left by an interrupted save and is ignored. Deleting it can damage the save of the same number, if there is one, because an interrupted rename leaves both names on the same data. Deleting that save in the menu also removes such a `.tmp` file.
 
-`src/SdCard.zig` mounts the card only while it lists a folder, or reads, writes or deletes a file, and once at boot before the LCD uses the shared bus. ROMs, saves and file names are held in PSRAM. The console shows the duration of every access from the menu, and the lowest amount of free internal heap and main task stack since boot.
+`src/fat_files.zig` lists, reads, writes and deletes files on a FAT volume. `src/SdCard.zig` mounts the card only while it lists a folder, or reads, writes or deletes a file, and once at boot before the LCD uses the shared bus. ROMs, saves and file names are held in PSRAM. The console shows the duration of every access from the menu, and the lowest amount of free internal heap and main task stack since boot.
 
-File names are read as UTF-8. An existing `sdkconfig` needs "API character encoding" under "Component config", "FAT Filesystem support" set to "API uses UTF-8 encoding". Without it, files with characters outside code page 437 in their name are listed by their 8.3 name.
+File names are read as UTF-8. An existing `sdkconfig` needs "API character encoding" under "Component config", "FAT Filesystem support" set to "API uses UTF-8 encoding". The build fails if the FatFs options differ from those in `main/fatfs_options.h`, which the host tests share.
 
 ## Test
 
 `zig build test` in this directory runs the target-independent frontend logic on the host with upstream Zig. `python3 -m unittest` runs the tests of the Python scripts.
+
+`zig build test-fat` runs `src/fat_files.zig` on the host against the FatFs source of ESP-IDF, on a FAT32 disk image in memory. It finds ESP-IDF through `IDF_PATH`, which `mise.toml` sets, and fails without it. `host_test/sdkconfig.h` configures FatFs for these tests.
 
 ## Profile
 
