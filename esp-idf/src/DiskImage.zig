@@ -12,18 +12,40 @@ const Sector = [512]u8;
 /// FAT32 needs at least 65525 clusters.
 const sector_count = 80 * 1024;
 
+/// Content of the clusters that were never written, because the free clusters of a used card are not zero.
+/// `f_readdir` returns a folder entry made of this byte as a file.
+const stale_byte = 0xaa;
+
 sectors: []Sector,
+
+pub const Fault = enum {
+    /// Neither the chosen write nor any later one is stored.
+    power_loss,
+    /// The chosen write is not stored, nor the rest of its `disk_write` call. Later calls succeed.
+    write_error,
+};
+
+const PlannedFault = struct {
+    fault: Fault,
+    /// The value of `write_count` at the chosen write.
+    write: usize,
+};
 
 /// The FatFs disk driver callbacks receive no context pointer.
 var mounted_sectors: []Sector = &.{};
 var volume: c.FATFS = .{};
+/// Number of sector writes since `init`, including those that failed.
+var write_count: usize = 0;
+var planned_fault: ?PlannedFault = null;
 
 /// Returns a mounted and empty volume. Only one image can exist at a time.
 pub fn init() !DiskImage {
     const self: DiskImage = .{ .sectors = try std.testing.allocator.alloc(Sector, sector_count) };
     errdefer std.testing.allocator.free(self.sectors);
-    @memset(self.sectors, @splat(0));
+    @memset(self.sectors, @splat(stale_byte));
     mounted_sectors = self.sectors;
+    write_count = 0;
+    planned_fault = null;
     c.ff_diskio_register(fat_files.drive_number, &disk_driver);
     errdefer c.ff_diskio_register(fat_files.drive_number, null);
 
@@ -41,10 +63,20 @@ pub fn deinit(self: DiskImage) void {
     std.testing.allocator.free(self.sectors);
 }
 
-/// Drops everything that FatFs holds in memory, as the firmware does after every operation.
+/// Drops everything that FatFs holds in memory, as the firmware does after every operation. Later writes succeed again.
 pub fn remount(_: DiskImage) !void {
+    planned_fault = null;
     try fat_files.check(c.f_mount(null, fat_files.root_path, 0));
     try mount();
+}
+
+/// Makes a sector write fail, after `successful_writes` more that succeed.
+pub fn planFault(_: DiskImage, fault: Fault, successful_writes: usize) void {
+    planned_fault = .{ .fault = fault, .write = write_count + successful_writes };
+}
+
+pub fn writeCount(_: DiskImage) usize {
+    return write_count;
 }
 
 pub fn freeClusterCount(_: DiskImage) !u32 {
@@ -78,9 +110,21 @@ fn readDisk(_: u8, buffer: [*c]u8, sector: u32, count: c.UINT) callconv(.c) c.DR
 }
 
 fn writeDisk(_: u8, buffer: [*c]const u8, sector: u32, count: c.UINT) callconv(.c) c.DRESULT {
-    const destination: []u8 = @ptrCast(mounted_sectors[sector..][0..count]);
-    @memcpy(destination, buffer[0..destination.len]);
+    const source: []const Sector = @ptrCast(buffer[0 .. count * @sizeOf(Sector)]);
+    for (mounted_sectors[sector..][0..count], source) |*stored, *written| {
+        defer write_count += 1;
+        if (currentWriteFails()) return c.RES_ERROR;
+        stored.* = written.*;
+    }
     return c.RES_OK;
+}
+
+fn currentWriteFails() bool {
+    const planned = planned_fault orelse return false;
+    return switch (planned.fault) {
+        .power_loss => write_count >= planned.write,
+        .write_error => write_count == planned.write,
+    };
 }
 
 fn controlDisk(_: u8, command: u8, result: ?*anyopaque) callconv(.c) c.DRESULT {

@@ -189,7 +189,8 @@ pub fn check(result: c.FRESULT) FatError!void {
         // The result of `f_open`, `f_mkdir` and `f_rename` when no cluster is free for a folder.
         c.FR_DENIED => return error.SdCardFull,
         else => {
-            std.log.err("FatFs error {d}", .{result});
+            // Not an error, because the callers recover from it and the Zig test runner fails a test that logs an error.
+            std.log.warn("FatFs error {d}", .{result});
             return error.FatFsFailure;
         },
     }
@@ -211,12 +212,20 @@ fn expectFile(path: []const u8, expected: []const u8) !void {
     try std.testing.expectEqualSlices(u8, expected, contents);
 }
 
+/// Several clusters, and a last one that is not full.
+const TestContents = [3 * DiskImage.cluster_size + 100]u8;
+
+/// Two seeds give contents that differ in every byte.
+fn testContents(seed: u8) TestContents {
+    var contents: TestContents = undefined;
+    for (&contents, 0..) |*byte, index| byte.* = @as(u8, @truncate(index * 31 / 7)) +% seed;
+    return contents;
+}
+
 test "a file in missing folders with long non-ASCII names is written, listed, read back and deleted" {
     const folder = "0:/Jeux d'été/.save/Château – 悪魔城ドラキュラ";
     const name = "Première sauvegarde – 悪魔城.sav";
-    // Several clusters, and a last one that is not full.
-    var contents: [3 * DiskImage.cluster_size + 100]u8 = undefined;
-    for (&contents, 0..) |*byte, index| byte.* = @truncate(index * 31 / 7);
+    const contents = testContents(0);
 
     const image: DiskImage = try .init();
     defer image.deinit();
@@ -264,4 +273,101 @@ test "a write to an existing path fails and keeps the file" {
     try image.remount();
     try expectFolder("0:/saves", &.{}, &.{"1.sav"});
     try expectFile("0:/saves/1.sav", "older save");
+}
+
+/// The numbered saves of one game on a disk image.
+const TestSaves = struct {
+    const folder = "0:/games/.save/smb";
+
+    fn write(number: u8) !void {
+        var buffer: [64]u8 = undefined;
+        try writeFile(try path(&buffer, number), &testContents(number), std.testing.allocator);
+    }
+
+    /// Checks that saves 1 to `last` are listed and complete.
+    fn expectComplete(last: u8) !void {
+        for (1..last + 1) |index| {
+            const number: u8 = @intCast(index);
+            try std.testing.expect(try isListed(number));
+            var buffer: [64]u8 = undefined;
+            try expectFile(try path(&buffer, number), &testContents(number));
+        }
+    }
+
+    fn isListed(number: u8) !bool {
+        var listing: nestalgie.FolderListing = .init(std.testing.allocator);
+        defer listing.deinit();
+        listFolder(folder, &listing) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        var buffer: [64]u8 = undefined;
+        const name = std.fs.path.basename(try path(&buffer, number));
+        for (listing.files.items) |file| if (std.mem.eql(u8, file, name)) return true;
+        return false;
+    }
+
+    fn path(buffer: []u8, number: u8) ![]u8 {
+        return std.fmt.bufPrint(buffer, folder ++ "/{d}.sav", .{number});
+    }
+};
+
+/// Returns an image with saves 1 to `count`.
+fn imageWithSaves(count: u8) !DiskImage {
+    const image: DiskImage = try .init();
+    errdefer image.deinit();
+    for (1..count + 1) |number| try TestSaves.write(@intCast(number));
+    try image.remount();
+    return image;
+}
+
+fn writesOfNextSave(older_count: u8) !usize {
+    const image = try imageWithSaves(older_count);
+    defer image.deinit();
+    const writes_before = image.writeCount();
+    try TestSaves.write(older_count + 1);
+    return image.writeCount() - writes_before;
+}
+
+fn expectSavesSurvive(older_count: u8, fault: DiskImage.Fault, successful_writes: usize) !void {
+    const image = try imageWithSaves(older_count);
+    defer image.deinit();
+    const writes_before = image.writeCount();
+    image.planFault(fault, successful_writes);
+    const reported_success = if (TestSaves.write(older_count + 1)) true else |err| failed: {
+        try std.testing.expectEqual(error.FatFsFailure, err);
+        break :failed false;
+    };
+    const has_fault_occurred = image.writeCount() > writes_before + successful_writes;
+    try std.testing.expect(has_fault_occurred);
+    try image.remount();
+
+    // The write can report a failure although the save is there, but not the opposite.
+    const is_new_save_listed = try TestSaves.isListed(older_count + 1);
+    try std.testing.expect(is_new_save_listed or !reported_success);
+    const newest = if (is_new_save_listed) older_count + 1 else older_count;
+    try TestSaves.expectComplete(newest);
+
+    try TestSaves.write(newest + 1);
+    try image.remount();
+    try TestSaves.expectComplete(newest + 1);
+}
+
+test "a save that fails at any sector write damages no save and does not prevent the next one" {
+    // `check` logs a warning for each simulated failure.
+    std.testing.log_level = .err;
+    // With 0 older saves the folders are missing. A folder has 16 entries per cluster: `.`, `..`, two that every temporary file
+    // reuses, and one per save. So the rename needs a second cluster with 12 older saves, and spans both clusters with 13.
+    // FatFs links the second cluster before it clears it, so a fault in between leaves stale entries in the folder, which the
+    // test accepts.
+    for ([_]u8{ 0, 1, 12, 13 }) |older_count| {
+        const write_count = try writesOfNextSave(older_count);
+        try std.testing.expect(write_count > @sizeOf(TestContents) / DiskImage.cluster_size);
+        for (std.enums.values(DiskImage.Fault)) |fault| {
+            for (0..write_count) |successful_writes| {
+                errdefer std.debug.print("{t} after {d} of {d} writes, {d} older saves\n", .{ fault, successful_writes, write_count, older_count });
+                try expectSavesSurvive(older_count, fault, successful_writes);
+            }
+        }
+    }
 }
