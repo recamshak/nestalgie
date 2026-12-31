@@ -3,7 +3,7 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "2.8 inch TFT 240xRGBx320 V1.0 module, 14-pin header and 4-pin SD header, seen from the screen side. The distance between the two header rows, the outline length and the mounting holes are estimated from product photos and need a check against the module. The courtyard covers only the headers so that parts fit under the module")
+	(descr "2.8 inch TFT 240xRGBx320 V1.0 module, 14-pin header and 4-pin SD header, seen from the screen side. The rows are 78 mm apart, measured on the module. The mounting holes are 44.5 mm and 77.5 mm apart, measured on the module. Their position relative to the headers assumes that two of them are in line with the SD header and that they are centered on the 14-pin header. The outline length is an estimate. The board needs a notch at the rectangle on Dwgs.User for the SD card slot, which is 2.95 mm high and exceeds the 2.54 mm header spacer. The courtyard covers only the headers")
 	(tags "ILI9341 ST7789 XPT2046 TFT SD 2.8")
 	(property "Reference" "REF**"
 		(at 16.51 -82.24 0)
@@ -84,7 +84,7 @@
 		(uuid "7dcb29ec-6a1f-4c6b-9c22-44afbbe67308")
 	)
 	(fp_rect
-		(start -8.6 -80.85)
+		(start -8.6 -81.11)
 		(end 41.62 2.11)
 		(stroke
 			(width 0.12)
@@ -106,8 +106,8 @@
 		(uuid "ee0b0295-734f-402f-bd41-b720956ef012")
 	)
 	(fp_rect
-		(start 11.37 -80.07)
-		(end 21.65 -77.41)
+		(start 11.37 -79.33)
+		(end 21.65 -76.67)
 		(stroke
 			(width 0.12)
 			(type solid)
@@ -117,8 +117,8 @@
 		(uuid "684156e0-eeaf-4477-9aa9-3eb80c1eaa87")
 	)
 	(fp_circle
-		(center -5.49 -77.79)
-		(end -3.89 -77.79)
+		(center -5.74 -78)
+		(end -4.14 -78)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -128,8 +128,8 @@
 		(uuid "7372446c-fbcc-4b47-8729-4b2b30f6986c")
 	)
 	(fp_circle
-		(center -5.49 -0.95)
-		(end -3.89 -0.95)
+		(center -5.74 -0.5)
+		(end -4.14 -0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -139,8 +139,8 @@
 		(uuid "50ad67a7-42e2-478e-a5d1-be88cbaa64ae")
 	)
 	(fp_circle
-		(center 38.51 -77.79)
-		(end 40.11 -77.79)
+		(center 38.76 -78)
+		(end 40.36 -78)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -150,8 +150,8 @@
 		(uuid "7b93bb7c-18f2-46e7-b46f-bd55d3eb14ea")
 	)
 	(fp_circle
-		(center 38.51 -0.95)
-		(end 40.11 -0.95)
+		(center 38.76 -0.5)
+		(end 40.36 -0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -172,8 +172,8 @@
 		(uuid "ca8e24cb-a2e4-4908-808d-f74e8d599347")
 	)
 	(fp_rect
-		(start 10.9 -80.54)
-		(end 22.12 -76.94)
+		(start 10.9 -79.8)
+		(end 22.12 -76.2)
 		(stroke
 			(width 0.05)
 			(type solid)
@@ -183,7 +183,7 @@
 		(uuid "904f58ca-4dbd-4bce-a2d2-2d340a7f3072")
 	)
 	(fp_rect
-		(start -8.49 -80.74)
+		(start -8.49 -81)
 		(end 41.51 2)
 		(stroke
 			(width 0.1)
@@ -193,21 +193,21 @@
 		(layer "F.Fab")
 		(uuid "5e76699e-33da-4514-a528-cd83eb2c21ed")
 	)
+	(fp_rect
+		(start -8.49 -56.4)
+		(end 10.56 -26.7)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "Dwgs.User")
+		(uuid "f49122a8-cf81-4b29-89a3-1bd9c4fb9b23")
+	)
 	(fp_text user "SD"
-		(at 9.7 -78.74 0)
+		(at 9.7 -78 0)
 		(layer "F.SilkS")
 		(uuid "9086f082-46b5-4270-b380-a8cf66ecdb33")
-		(effects
-			(font
-				(size 1 1)
-				(thickness 0.15)
-			)
-		)
-	)
-	(fp_text user "PROVISIONAL: SD row distance 78.74 mm, verify on module"
-		(at 16.51 -72.74 0)
-		(layer "Cmts.User")
-		(uuid "bf630b28-bfbf-4ca9-8c2e-a8db447dc10c")
 		(effects
 			(font
 				(size 1 1)
@@ -339,7 +339,7 @@
 		(uuid "cc10a2e1-3aed-49d8-a143-cc49a4641805")
 	)
 	(pad "15" thru_hole circle
-		(at 12.7 -78.74)
+		(at 12.7 -78)
 		(size 1.7 1.7)
 		(drill 1)
 		(layers "*.Cu" "*.Mask")
@@ -347,7 +347,7 @@
 		(uuid "e2050a58-f810-40b7-9034-c42e081bc31e")
 	)
 	(pad "16" thru_hole circle
-		(at 15.24 -78.74)
+		(at 15.24 -78)
 		(size 1.7 1.7)
 		(drill 1)
 		(layers "*.Cu" "*.Mask")
@@ -355,7 +355,7 @@
 		(uuid "0eb901d6-6990-46db-abc0-5497ef5eba1b")
 	)
 	(pad "17" thru_hole circle
-		(at 17.78 -78.74)
+		(at 17.78 -78)
 		(size 1.7 1.7)
 		(drill 1)
 		(layers "*.Cu" "*.Mask")
@@ -363,7 +363,7 @@
 		(uuid "bfda7f83-f279-47ea-a0be-55bfc183debc")
 	)
 	(pad "18" thru_hole circle
-		(at 20.32 -78.74)
+		(at 20.32 -78)
 		(size 1.7 1.7)
 		(drill 1)
 		(layers "*.Cu" "*.Mask")
@@ -371,4 +371,15 @@
 		(uuid "f80a9d81-b766-471b-a86e-46679b431e77")
 	)
 	(embedded_fonts no)
+	(model "${KIPRJMOD}/nestalgie.3dshapes/LCD_2.8in_Touch_SD_240xRGBx320.stpz"
+		(offset
+			(xyz 0 0 2.54)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
 )

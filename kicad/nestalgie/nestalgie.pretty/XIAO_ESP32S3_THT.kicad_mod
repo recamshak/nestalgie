@@ -270,4 +270,15 @@
 		(uuid "45d02758-996c-4759-9e27-ee57f500ce83")
 	)
 	(embedded_fonts no)
+	(model "${KIPRJMOD}/nestalgie.3dshapes/XIAO_ESP32S3.stpz"
+		(offset
+			(xyz 13.73 -9.36 2.79)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz -90 0 -90)
+		)
+	)
 )

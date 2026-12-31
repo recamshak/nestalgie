@@ -3,10 +3,10 @@
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "MAX98357A breakout with the outline and pads of Adafruit 3006. Pads 8 and 9 are the 3.5 mm speaker terminal, OUT+ and OUT-")
+	(descr "MAX98357A breakout, 18 x 19 mm, 7-pin header with the pin order of Adafruit 3006. The speaker connects to the terminal on the module, so pins 8 and 9 of the symbol have no pad")
 	(tags "MAX98357A I2S amplifier breakout")
 	(property "Reference" "REF**"
-		(at -7.62 -18.01 0)
+		(at -7.62 -18.2 0)
 		(layer "F.SilkS")
 		(uuid "ccb884e5-da5f-40cc-a36a-dd3ac3f85885")
 		(effects
@@ -84,8 +84,8 @@
 		(uuid "650e3ab1-877e-41fd-888d-390e0b0fc70c")
 	)
 	(fp_rect
-		(start -16.62 -16.62)
-		(end 1.38 2.65)
+		(start -16.73 -16.61)
+		(end 1.49 2.61)
 		(stroke
 			(width 0.12)
 			(type solid)
@@ -95,8 +95,8 @@
 		(uuid "4ec5bdb5-261e-4107-b02a-9bea704454d9")
 	)
 	(fp_rect
-		(start -16.76 -16.76)
-		(end 1.52 2.79)
+		(start -16.87 -17.15)
+		(end 1.63 2.75)
 		(stroke
 			(width 0.05)
 			(type solid)
@@ -106,8 +106,8 @@
 		(uuid "dbde9801-d6ec-4beb-a5d2-6fae367689a0")
 	)
 	(fp_rect
-		(start -16.51 -16.51)
-		(end 1.27 2.54)
+		(start -16.62 -16.5)
+		(end 1.38 2.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -117,8 +117,8 @@
 		(uuid "95b2b520-1ba9-4cab-bf83-a5db82264eb3")
 	)
 	(fp_circle
-		(center -13.97 -13.97)
-		(end -12.72 -13.97)
+		(center -14.12 -14.5)
+		(end -12.82 -14.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -128,8 +128,8 @@
 		(uuid "b7a13d23-1a04-4343-bb99-43e93ca98e45")
 	)
 	(fp_circle
-		(center -1.27 -13.97)
-		(end -0.02 -13.97)
+		(center -1.12 -14.5)
+		(end 0.18 -14.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -137,28 +137,6 @@
 		(fill no)
 		(layer "F.Fab")
 		(uuid "86f98750-969b-4f91-b3bf-eb18ab538e3a")
-	)
-	(fp_text user "-"
-		(at -9.42 -10.36 0)
-		(layer "F.SilkS")
-		(uuid "a6d1401d-52b9-4a0b-8ee6-c2e74aca1c2e")
-		(effects
-			(font
-				(size 1 1)
-				(thickness 0.15)
-			)
-		)
-	)
-	(fp_text user "+"
-		(at -5.92 -10.36 0)
-		(layer "F.SilkS")
-		(uuid "2cd67b98-cdb2-43c2-8a11-a63138445fda")
-		(effects
-			(font
-				(size 1 1)
-				(thickness 0.15)
-			)
-		)
 	)
 	(fp_text user "${REFERENCE}"
 		(at -7.62 -6.985 0)
@@ -227,21 +205,16 @@
 		(remove_unused_layers no)
 		(uuid "52ace668-20b7-45f6-8c9f-9e565c5ae4dd")
 	)
-	(pad "8" thru_hole circle
-		(at -5.92 -12.954)
-		(size 1.7 1.7)
-		(drill 1)
-		(layers "*.Cu" "*.Mask")
-		(remove_unused_layers no)
-		(uuid "8bc4b36b-7e0d-4f6a-aa09-93dd50a6ef9d")
-	)
-	(pad "9" thru_hole circle
-		(at -9.42 -12.954)
-		(size 1.7 1.7)
-		(drill 1)
-		(layers "*.Cu" "*.Mask")
-		(remove_unused_layers no)
-		(uuid "932bb38b-a67a-4c78-8f75-8e1c85b14cf1")
-	)
 	(embedded_fonts no)
+	(model "${KIPRJMOD}/nestalgie.3dshapes/MAX98357A_Breakout.stpz"
+		(offset
+			(xyz -7.62 7 4.08)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz -90 0 0)
+		)
+	)
 )
