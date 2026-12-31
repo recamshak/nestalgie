@@ -89,6 +89,7 @@ const VRAMADDR = packed struct(u16) {
 pub const dots_per_cpu_cycle = 3;
 const dots_per_scanline = 341;
 const first_vblank_scanline = 241;
+const last_scanline_before_vblank = first_vblank_scanline - 1;
 const pre_render_scanline = 261;
 /// Dot of a visible scanline by which `v` has moved to the next scanline.
 const scroll_update_dot = 257;
@@ -99,7 +100,7 @@ const scanline_counter_dot = 260;
 /// scroll is copied at the same time, although the hardware copies it at dot 257, because that saves one step.
 const scroll_reload_dot = 304;
 /// An instruction with absolute addressing accesses a PPU register in its fourth cycle. The CPU runs whole
-/// instructions, so an event in the middle of a scanline applies to those that start this many dots before it.
+/// instructions, so an event that a register read can observe applies to those that start this many dots before it.
 const register_access_delay_dots = 3 * dots_per_cpu_cycle;
 /// A fine X scroll shifts the scanline left, so 33 tiles overlap its 256 pixels.
 const tiles_per_scanline = 33;
@@ -159,7 +160,7 @@ pub fn PPU(
 
         scanline: u16 = pre_render_scanline,
         odd_frame: bool = false,
-        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter, scroll_reload, delayed_irq } = .scanline_start,
+        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter, scroll_reload, delayed_irq, vblank_flag } = .scanline_start,
         /// Set while the mapper delays the IRQ of the current scanline.
         irq_delay_cycles: ?u8 = null,
 
@@ -578,6 +579,10 @@ pub fn PPU(
                     self.bus.endIrqDelay();
                     return self.finishRenderingScanline();
                 },
+                .vblank_flag => {
+                    self.status.vblank = 1;
+                    return self.finishBlankScanline();
+                },
             }
         }
 
@@ -604,6 +609,27 @@ pub fn PPU(
             const skips_last_dot = is_pre_render and self.odd_frame and self.renderingEnabled();
             self.scanline = if (is_pre_render) 0 else self.scanline + 1;
             return .{ .end_dot = dots_per_scanline - @as(u16, @intFromBool(skips_last_dot)), .completes = .scanline };
+        }
+
+        /// Completes a scanline between the last visible one and the pre-render scanline.
+        fn finishBlankScanline(self: *Self) Step {
+            self.next_event = .scanline_start;
+            self.scanline += 1;
+            return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == pre_render_scanline) .frame else .scanline };
+        }
+
+        /// The flag is set before the NMI, so that the instruction in progress at the start of VBlank can read it. Bomberman
+        /// polls the flag with NMI enabled and hangs if its NMI handler, which clears the flag, always runs first.
+        fn stepToVblankFlag(self: *Self) Step {
+            self.next_event = .vblank_flag;
+            return .{ .end_dot = dots_per_scanline - register_access_delay_dots, .completes = .nothing };
+        }
+
+        fn startVblank(self: *Self) void {
+            // The NMI is requested even if the last instruction has already read and cleared the flag.
+            self.cpu.set_nmi(@intFromBool(self.ctrl.vblank_nmi_enabled));
+            self.updateNmiLine();
+            self.odd_frame = !self.odd_frame;
         }
 
         fn stepToSprite0Hit(self: *Self, x: u8) Step {
@@ -633,14 +659,10 @@ pub fn PPU(
                     }
                     return self.stepToScrollUpdate();
                 },
-                240...260 => {
-                    if (self.scanline == first_vblank_scanline) {
-                        self.status.vblank = 1;
-                        self.updateNmiLine();
-                        self.odd_frame = !self.odd_frame;
-                    }
-                    self.scanline += 1;
-                    return .{ .end_dot = dots_per_scanline, .completes = if (self.scanline == pre_render_scanline) .frame else .scanline };
+                last_scanline_before_vblank => return self.stepToVblankFlag(),
+                first_vblank_scanline...pre_render_scanline - 1 => {
+                    if (self.scanline == first_vblank_scanline) self.startVblank();
+                    return self.finishBlankScanline();
                 },
                 pre_render_scanline => {
                     self.status.vblank = 0;
@@ -911,13 +933,17 @@ test "enabling NMI through $2000 during VBlank raises the NMI line" {
     try std.testing.expectEqual(1, system.cpu.nmi);
 }
 
-test "VBlank starts on scanline 241 and lasts 20 scanlines" {
+test "the VBlank flag is set just before the NMI of scanline 241, and VBlank lasts 20 scanlines" {
     var system: FramebufferSystem = undefined;
     system.init();
     system.ppu.write_u8(0x2000, @bitCast(PPUCTRL{ .vblank_nmi_enabled = true }));
 
     _ = system.startScanline(240);
     try std.testing.expectEqual(0, system.ppu.status.vblank);
+    try std.testing.expectEqual(0, system.cpu.nmi);
+
+    _ = system.ppu.progress(.draw);
+    try std.testing.expectEqual(1, system.ppu.status.vblank);
     try std.testing.expectEqual(0, system.cpu.nmi);
 
     var vblank_scanlines: usize = 0;

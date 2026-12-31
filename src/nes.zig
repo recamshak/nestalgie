@@ -917,6 +917,31 @@ test "enabling NMI twice during VBlank runs the NMI handler once" {
     try std.testing.expectEqual(1, system.nes.internal_ram[0]);
 }
 
+test "polling $2002 sees the start of VBlank although the NMI handler clears the flag, and no NMI is lost" {
+    var rom = buildRom(0, 1, &.{
+        0xA9, 0x80, 0x8D, 0x00, 0x20, // LDA #$80; STA $2000
+        0xAD, 0x02, 0x20, // $C105: LDA $2002
+        0x10, 0xFB, // BPL $C105
+        0xE6, 0x01, // INC $01
+        0x4C, 0x05, 0xC1, // JMP $C105
+        // NMI handler at $C10F.
+        0xE6, 0x00, // INC $00
+        0x2C, 0x02, 0x20, // BIT $2002
+        0x40, // RTI
+    });
+    test_harness.setNmiHandler(&rom, 0xC10F);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+
+    const frame_count = 60;
+    for (0..frame_count) |_| system.nes.run_one_frame(.draw, .{});
+
+    const nmi_count, const polled_vblank_count = system.nes.internal_ram[0..2].*;
+    try std.testing.expectEqual(frame_count, nmi_count);
+    try std.testing.expect(polled_vblank_count > 0);
+    try std.testing.expect(polled_vblank_count < frame_count);
+}
+
 test "entering the handler of an NMI or of an IRQ takes 7 CPU cycles" {
     const handler_address = 0xC200;
     var rom = buildRom(0, 1, &.{0x58}); // CLI
