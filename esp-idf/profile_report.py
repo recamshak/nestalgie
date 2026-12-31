@@ -10,7 +10,8 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 DISCRIMINATOR = re.compile(r" \(discriminator \d+\)$")
 UNKNOWN = "??"
 BATCH_LINE = re.compile(r"prof batch (\d+) (\d+) (\d+)$")
-SAMPLE_LINE = re.compile(r"prof sample (\S+)((?: [0-9a-f]{8})+)$")
+# CONFIG_FREERTOS_MAX_TASK_NAME_LEN is 16 with the terminator. The limit rejects most samples mixed with other output.
+SAMPLE_LINE = re.compile(r"prof sample (.{1,15}?)((?: [0-9a-f]{8})+)$")
 
 
 @dataclass(frozen=True)

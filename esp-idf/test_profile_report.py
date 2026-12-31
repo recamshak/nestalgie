@@ -54,6 +54,14 @@ class ProfileReportTest(unittest.TestCase):
         self.assertEqual(self.capture.samples[2].task, "main")
         self.assertEqual(self.capture.samples[2].addresses, (0x4200CCCC, 0x42000010))
 
+    def test_parse_capture_keeps_spaces_in_task_names(self):
+        capture = report.parse_capture(["prof sample Tmr Svc 4200aaaa 4200bbbb 42000010\n"])
+        self.assertEqual(capture.samples, [report.Sample("Tmr Svc", (0x4200AAAA, 0x4200BBBB, 0x42000010))])
+
+    def test_parse_capture_skips_a_name_longer_than_freertos_allows(self):
+        capture = report.parse_capture(["prof sample main 4200I (900) nestalgie: 30.0 FPS 42000010\n"])
+        self.assertEqual(capture.samples, [])
+
     def test_symbols_expand_inlined_frames_innermost_first(self):
         frames = self.symbols[0x4200AAAA]
         self.assertEqual([f.function for f in frames], ["cpu.Nes6502(..).read_u8", "nes.Nes(..).tick"])
