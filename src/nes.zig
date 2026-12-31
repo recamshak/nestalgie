@@ -6,6 +6,7 @@ const prg_windows_start = @import("./mapper/prg_memory.zig").prg_windows_start;
 const CPU = @import("./cpu.zig");
 const PPU = @import("./ppu.zig").PPU;
 const dots_per_cpu_cycle = @import("./ppu.zig").dots_per_cpu_cycle;
+const scanline_counter_dot = @import("./ppu.zig").scanline_counter_dot;
 const APU = @import("./apu.zig").APU;
 const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const Controller = @import("./controller.zig");
@@ -59,8 +60,8 @@ pub fn Nes(comptime Frontend: type) type {
         /// CPU cycles that `runCpuBatch` has run and not yet added to `total_cpu_cycles`. Counting them in 32 bits saves
         /// a 64-bit addition in memory for every instruction.
         batch_cycles: u32 = 0,
-        /// CPU cycles of the current batch that the IRQ counter of the mapper has counted.
-        irq_counter_batch_cycles: u32 = 0,
+        /// CPU cycles of the current batch that the mapper has counted.
+        mapper_batch_cycles: u32 = 0,
         /// PPU dots the CPU has run since the start of the current scanline. The excess carries into the next scanline.
         cpu_lead_dots: u32 = 0,
 
@@ -125,34 +126,28 @@ pub fn Nes(comptime Frontend: type) type {
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
                     self.apu.catchUp(self.currentCycle());
-                    self.runIrqCounterUntil(self.batch_cycles + absolute_store_cycles);
+                    self.runMapperUntil(self.batch_cycles + absolute_store_cycles);
                     self.cartridge.write_u8(address, value);
                     self.updateMapperIrq();
                     // The write can change the cycle of the next IRQ.
-                    if (self.cartridge.cpuCycleIrqCounter() != null) self.batch_end_requested = .set;
+                    if (self.cartridge.cyclesUntilIrq() != null) self.batch_end_requested = .set;
                 },
                 else => {},
             }
         }
 
-        /// See `Cartridge.clockScanlineCounter`.
-        pub fn clockScanlineCounter(self: *Self) ?u8 {
-            const irq_delay_cycles = self.cartridge.clockScanlineCounter();
-            self.updateMapperIrq();
-            return irq_delay_cycles;
-        }
-
-        /// See `Cartridge.endIrqDelay`.
-        pub fn endIrqDelay(self: *Self) void {
-            self.cartridge.endIrqDelay();
+        /// The PPU calls this at `scanline_counter_dot` of every scanline that fetches patterns, once the CPU has reached that
+        /// dot.
+        pub fn clockScanlineCounter(self: *Self) void {
+            self.cartridge.clockScanlineCounter((self.cpu_lead_dots - scanline_counter_dot) / dots_per_cpu_cycle);
             self.updateMapperIrq();
         }
 
-        /// Runs the IRQ counter of a mapper that counts CPU cycles up to a cycle of the current batch.
-        inline fn runIrqCounterUntil(self: *Self, batch_cycles: u32) void {
-            const counter = self.cartridge.cpuCycleIrqCounter() orelse return;
-            counter.runCpuCycles(batch_cycles - self.irq_counter_batch_cycles);
-            self.irq_counter_batch_cycles = batch_cycles;
+        /// Runs a mapper that counts CPU cycles up to a cycle of the current batch.
+        inline fn runMapperUntil(self: *Self, batch_cycles: u32) void {
+            if (!self.cartridge.countsCpuCycles()) return;
+            self.cartridge.runCpuCycles(batch_cycles - self.mapper_batch_cycles);
+            self.mapper_batch_cycles = batch_cycles;
             self.updateMapperIrq();
         }
 
@@ -352,11 +347,9 @@ pub fn Nes(comptime Frontend: type) type {
             }
         }
 
-        /// The largest integer when the mapper has no counter for CPU cycles or the counter is stopped.
+        /// The largest integer when no IRQ is due, see `Cartridge.cyclesUntilIrq`.
         inline fn cyclesUntilMapperIrq(self: *Self) u32 {
-            const no_irq = std.math.maxInt(u32);
-            const counter = self.cartridge.cpuCycleIrqCounter() orelse return no_irq;
-            return counter.cyclesUntilOverflow() orelse no_irq;
+            return self.cartridge.cyclesUntilIrq() orelse std.math.maxInt(u32);
         }
 
         /// Runs whole instructions for at least `min_cycles`, or up to one that requests the end of the batch. Returns the
@@ -375,8 +368,8 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         inline fn endBatch(self: *Self, cycles: u32) void {
-            self.runIrqCounterUntil(cycles);
-            self.irq_counter_batch_cycles = 0;
+            self.runMapperUntil(cycles);
+            self.mapper_batch_cycles = 0;
             self.batch_cycles = 0;
             self.total_cpu_cycles += cycles;
         }
@@ -597,6 +590,54 @@ test "the scanline IRQ of TC0690 comes late in the scanline in which the counter
     }
 }
 
+const nop = 0xEA;
+
+test "the CPU takes the IRQ of TC0690 at the first instruction boundary 22 cycles after the PPU clocks the counter" {
+    const every_scanline = 0xFF;
+    const start = enable_background ++ [_]u8{
+        0xA9, every_scanline, 0x8D, 0x00, 0xC0, // LDA #every_scanline; STA $C000
+        0x8D, 0x02, 0xC0, // STA $C002
+        0x58, // CLI
+    };
+    const start_cycles = 6 + 6 + 4 + 2;
+    const sta_4014 = [_]u8{ 0x8D, 0x14, 0x40 };
+    const acknowledge_and_enable = [_]u8{ 0x8D, 0x03, 0xC0, 0x8D, 0x02, 0xC0 }; // STA $C003; STA $C002
+    const switch_bank = [_]u8{ 0x8D, 0x00, 0x80 }; // STA $8000
+    const inc_absolute_x = [_]u8{ 0xFE, 0x00, 0x03 }; // INC $0300,X
+    const jump_to_itself_after_start = [_]u8{ 0x4C, (test_harness.program_address + start.len) & 0xFF, test_harness.program_address >> 8 };
+    const sei = [_]u8{0x78};
+    const cli = [_]u8{0x58};
+
+    // The PPU clocks the counter at dot 260 of the pre-render scanline, which is in cycle 86, and the IRQ is due 22 cycles
+    // later, at dot 326 in cycle 108. In scanline 0, the clock is in cycle 200 and the IRQ is due in cycle 222.
+    const cases = [_]struct { code: []const u8, irq_cycle: u64 }{
+        .{ .code = &.{}, .irq_cycle = 110 },
+        .{ .code = &jump_to_itself_after_start, .irq_cycle = 111 },
+        // The CPU is 6 cycles past the dot of the clock.
+        .{ .code = &(nopsUntil(start_cycles, 86) ++ inc_absolute_x), .irq_cycle = 109 },
+        // The DMA lasts from before the clock to after the delay.
+        .{ .code = &(nopsUntil(start_cycles, 78) ++ sta_4014), .irq_cycle = 78 + 4 + 513 },
+        // The DMA starts during the delay and outlasts it.
+        .{ .code = &(nopsUntil(start_cycles, 90) ++ sta_4014), .irq_cycle = 90 + 4 + 513 },
+        .{ .code = &(nopsUntil(start_cycles, 90) ++ switch_bank), .irq_cycle = 110 },
+        .{ .code = &(nopsUntil(start_cycles, 90) ++ acknowledge_and_enable), .irq_cycle = 224 },
+        // The acknowledge is in progress when the delay ends.
+        .{ .code = &(nopsUntil(start_cycles, 106) ++ acknowledge_and_enable), .irq_cycle = 224 },
+        // The CPU ignores the IRQ until the counter is clocked again, which does not start another delay.
+        .{ .code = &(sei ++ nopsUntil(start_cycles + 2, 202) ++ cli), .irq_cycle = 204 },
+    };
+    for (cases) |case| {
+        var program: [start.len + 256]u8 = @splat(nop);
+        program[0..start.len].* = start;
+        @memcpy(program[start.len..][0..case.code.len], case.code);
+        try std.testing.expectEqual(case.irq_cycle, try irqCycle(48, &program));
+    }
+}
+
+fn nopsUntil(comptime start_cycle: usize, comptime end_cycle: usize) [(end_cycle - start_cycle) / 2]u8 {
+    return @splat(nop);
+}
+
 /// Starts the IRQ counter of VRC6a. The CPU cycle `vrc6a_irq_start_cycle` is the first one that it counts.
 fn vrc6aIrqStart(reload_value: u8, control: u8) [11]u8 {
     return .{
@@ -613,27 +654,25 @@ const vrc6a_irq_idle_loop = [_]u8{ 0x4C, vrc6a_irq_code_address & 0xFF, vrc6a_ir
 
 const VrcIrqMode = enum(u8) { scanline = 0b000, cycle = 0b100 };
 
-/// Runs `code` with a running IRQ counter and returns the CPU cycle at which the first instruction of the handler starts.
-fn vrc6aIrqHandlerCycle(mode: VrcIrqMode, reload_value: u8, code: []const u8) !u64 {
+/// Runs `program` until the first IRQ and returns the CPU cycle at which the CPU takes it.
+fn irqCycle(comptime mapper_id: u8, program: []const u8) !u64 {
     const handler_address = 0xE000;
-    const nop = 0xEA;
-    var rom = buildRom(24, 1, &vrc6aIrqStart(reload_value, 0b010 | @backingInt(mode)));
+    var rom = buildRom(mapper_id, 1, program);
     const prg_rom = test_harness.prgBank(&rom, 0);
-    @memcpy(prg_rom[vrc6a_irq_code_address % prg_rom.len ..][0..code.len], code);
     @memset(prg_rom[handler_address % prg_rom.len ..][0..0x1000], nop);
     test_harness.setIrqHandler(&rom, handler_address);
     var system: HeadlessNes = undefined;
     try system.init(&rom);
     while (system.nes.cpu.pc < handler_address) _ = system.nes.runScanline(.draw);
     const nop_cycles = 2;
-    return system.nes.total_cpu_cycles - nop_cycles * (system.nes.cpu.pc - handler_address);
+    const interrupt_entry_cycles = 7;
+    return system.nes.total_cpu_cycles - nop_cycles * (system.nes.cpu.pc - handler_address) - interrupt_entry_cycles;
 }
 
 test "the CPU takes the IRQ of VRC6a at the first instruction boundary after the counter overflows" {
-    const nops: [512]u8 = @splat(0xEA);
+    const nops: [512]u8 = @splat(nop);
     const oam_dma = [_]u8{ 0x8D, 0x14, 0x40, 0x4C, (vrc6a_irq_code_address + 3) & 0xFF, vrc6a_irq_code_address >> 8 }; // STA $4014; JMP *
     const code_cycle = vrc6a_irq_start_cycle + 2;
-    const interrupt_entry_cycles = 7;
 
     const cases = [_]struct { mode: VrcIrqMode, reload_value: u8, code: []const u8, irq_cycle: u64 }{
         // Due after 16 cycles, exactly at a boundary between two `NOP`.
@@ -651,8 +690,11 @@ test "the CPU takes the IRQ of VRC6a at the first instruction boundary after the
         .{ .mode = .scanline, .reload_value = 0xFA, .code = &oam_dma, .irq_cycle = code_cycle + 4 + 513 + 55 * 3 },
     };
     for (cases) |case| {
-        const handler_cycle = try vrc6aIrqHandlerCycle(case.mode, case.reload_value, case.code);
-        try std.testing.expectEqual(case.irq_cycle + interrupt_entry_cycles, handler_cycle);
+        var program: [vrc6aIrqStart(0, 0).len + nops.len]u8 = undefined;
+        const irq_start = vrc6aIrqStart(case.reload_value, 0b010 | @backingInt(case.mode));
+        program[0..irq_start.len].* = irq_start;
+        @memcpy(program[irq_start.len..][0..case.code.len], case.code);
+        try std.testing.expectEqual(case.irq_cycle, try irqCycle(24, program[0 .. irq_start.len + case.code.len]));
     }
 }
 
@@ -678,7 +720,7 @@ test "an acknowledge of the VRC6a IRQ keeps the counter running only if bit 0 of
 }
 
 test "a write to the VRC6a IRQ control register acknowledges the IRQ and restarts the counter" {
-    const nops: [10]u8 = @splat(0xEA);
+    const nops: [10]u8 = @splat(nop);
     const rom = buildRom(24, 1, &([_]u8{
         0xA9, 0xF0, 0x8D, 0x00, 0xF0, // LDA #$F0; STA $F000
         0xA9, 0x06, 0x8D, 0x01, 0xF0, // LDA #$06; STA $F001

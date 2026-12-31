@@ -8,7 +8,6 @@ const MMC3 = @import("mapper/mmc3.zig").MMC3;
 const VRC2b = @import("mapper/vrc2b.zig").VRC2b;
 const TC0690 = @import("mapper/tc0690.zig").TC0690;
 const VRC6a = @import("mapper/vrc6a.zig").VRC6a;
-const VrcIrq = @import("mapper/vrc_irq.zig").VrcIrq;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
@@ -132,25 +131,40 @@ pub const Cartridge = struct {
         if (self.prgRam()) |prg_ram| @memset(prg_ram, 0);
     }
 
-    /// The PPU calls this once per scanline that fetches patterns. Returns the CPU cycles after which the caller must call
-    /// `endIrqDelay`, or null when no IRQ is delayed. The delay ends before the scanline does.
-    pub fn clockScanlineCounter(self: *Cartridge) ?u8 {
+    /// Must be called once per scanline that fetches patterns. `elapsed_cycles` are the whole CPU cycles that the CPU has
+    /// already run since the clock.
+    pub fn clockScanlineCounter(self: *Cartridge, elapsed_cycles: u32) void {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
-            .tc0690 => |*tc0690| return tc0690.clockScanlineCounter(),
+            .tc0690 => |*tc0690| tc0690.clockScanlineCounter(elapsed_cycles),
             .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b, .vrc6a => {},
         }
-        return null;
     }
 
-    /// Lets `irq` report the IRQ that `clockScanlineCounter` delayed. Only valid when that function returned a delay.
-    pub fn endIrqDelay(self: *Cartridge) void {
-        self.mapper.tc0690.endIrqDelay();
+    /// Whether `runCpuCycles` has an effect with this mapper.
+    pub inline fn countsCpuCycles(self: *const Cartridge) bool {
+        return switch (self.mapper) {
+            .tc0690, .vrc6a => true,
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b => false,
+        };
     }
 
-    /// Null when the mapper has no IRQ counter that counts CPU cycles.
-    pub inline fn cpuCycleIrqCounter(self: *Cartridge) ?*VrcIrq {
-        return if (self.mapper == .vrc6a) &self.mapper.vrc6a.irq_counter else null;
+    pub inline fn runCpuCycles(self: *Cartridge, cycles: u32) void {
+        switch (self.mapper) {
+            .vrc6a => |*vrc6a| vrc6a.irq_counter.runCpuCycles(cycles),
+            .tc0690 => |*tc0690| tc0690.runCpuCycles(cycles),
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b => {},
+        }
+    }
+
+    /// CPU cycles until `irq` changes by itself. Always positive. Null when it does not change before the next register write
+    /// or clock of the scanline counter.
+    pub inline fn cyclesUntilIrq(self: *const Cartridge) ?u32 {
+        return switch (self.mapper) {
+            .vrc6a => |*vrc6a| vrc6a.irq_counter.cyclesUntilOverflow(),
+            .tc0690 => |*tc0690| tc0690.cyclesUntilIrq(),
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b => null,
+        };
     }
 
     pub fn irq(self: *const Cartridge) bool {
@@ -531,31 +545,15 @@ test "$C001 makes the TC0690 counter start again from the value at $C000" {
     var cartridge = try Cartridge.load(&rom, &memory);
     cartridge.write_u8(0xC002, 0);
     cartridge.write_u8(0xC000, 256 - 100);
-    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
+    cartridge.clockScanlineCounter(0);
+    try std.testing.expectEqual(null, cartridge.cyclesUntilIrq());
 
     cartridge.write_u8(0xC000, 256 - 2);
     cartridge.write_u8(0xC001, 0);
-    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
-    try std.testing.expect(cartridge.clockScanlineCounter() != null);
-}
-
-test "a bank switch does not end the delay of the TC0690 IRQ, and a later scanline does not start it again" {
-    var memory: Cartridge.Memory = .{};
-    const rom = buildRomWithNumberedBanks(48, 2);
-    var cartridge = try Cartridge.load(&rom, &memory);
-    cartridge.write_u8(0xC000, 0xFF);
-    cartridge.write_u8(0xC002, 0);
-    try std.testing.expect(cartridge.clockScanlineCounter() != null);
-
-    cartridge.write_u8(0x8000, 1);
-    try std.testing.expect(!cartridge.irq());
-    cartridge.endIrqDelay();
-    try std.testing.expect(cartridge.irq());
-
-    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
-    try std.testing.expect(cartridge.irq());
-    cartridge.write_u8(0xC003, 0);
-    try std.testing.expect(!cartridge.irq());
+    cartridge.clockScanlineCounter(0);
+    try std.testing.expectEqual(null, cartridge.cyclesUntilIrq());
+    cartridge.clockScanlineCounter(0);
+    try std.testing.expect(cartridge.cyclesUntilIrq() != null);
 }
 
 test "VRC6a switches 16 KB of PRG-ROM at $8000 and 8 KB at $C000 and keeps the last 8 KB at $E000" {

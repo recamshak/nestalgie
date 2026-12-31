@@ -19,8 +19,9 @@ pub const TC0690 = struct {
     /// 1 KB banks at $1000, $1400, $1800 and $1C00.
     chr_1kb_banks: [4]u8 = .{ 4, 5, 6, 7 },
     scanline_counter: ScanlineCounter = .{},
-    /// Never set at the end of a scanline, so a save leaves it out.
-    irq_delayed: bool = false,
+    /// CPU cycles during which `irq` still hides the IRQ of the scanline counter. Always 0 without such an IRQ, and at the
+    /// end of a scanline, so a save leaves it out.
+    remaining_irq_delay_cycles: u32 = 0,
 
     /// Leaves out the mirroring, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *TC0690, stream: anytype) !void {
@@ -58,7 +59,10 @@ pub const TC0690 = struct {
             0xC000 => self.scanline_counter.reload_value = ~value,
             0xC001 => self.scanline_counter.reload_requested = true,
             0xC002 => self.scanline_counter.irq_enabled = true,
-            0xC003 => self.scanline_counter.disableIrq(),
+            0xC003 => {
+                self.scanline_counter.disableIrq();
+                self.remaining_irq_delay_cycles = 0;
+            },
             0xE000 => ppu_memory.setMirroring(if (value & 0x40 == 0) .vertical else .horizontal),
             else => {},
         }
@@ -74,18 +78,22 @@ pub const TC0690 = struct {
     }
 
     /// See `Cartridge.clockScanlineCounter`.
-    pub fn clockScanlineCounter(self: *TC0690) ?u8 {
+    pub fn clockScanlineCounter(self: *TC0690, elapsed_cycles: u32) void {
         const had_irq = self.scanline_counter.irq;
         self.scanline_counter.clock();
-        self.irq_delayed = self.scanline_counter.irq and !had_irq;
-        return if (self.irq_delayed) irq_delay_cycles else null;
+        if (self.scanline_counter.irq and !had_irq) self.remaining_irq_delay_cycles = irq_delay_cycles -| elapsed_cycles;
     }
 
-    pub fn endIrqDelay(self: *TC0690) void {
-        self.irq_delayed = false;
+    pub fn runCpuCycles(self: *TC0690, cycles: u32) void {
+        self.remaining_irq_delay_cycles -|= cycles;
+    }
+
+    /// See `Cartridge.cyclesUntilIrq`.
+    pub fn cyclesUntilIrq(self: *const TC0690) ?u32 {
+        return if (self.remaining_irq_delay_cycles > 0) self.remaining_irq_delay_cycles else null;
     }
 
     pub fn irq(self: *const TC0690) bool {
-        return self.scanline_counter.irq and !self.irq_delayed;
+        return self.scanline_counter.irq and self.remaining_irq_delay_cycles == 0;
     }
 };
