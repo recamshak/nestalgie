@@ -171,7 +171,7 @@ pub fn Nes(comptime Frontend: type) type {
         /// Starts the game from a cold start, with blank cartridge RAM. Initializes in place because components keep
         /// pointers into `self`. The game writes its samples to `audio`, after those it already holds.
         pub fn init(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) void {
-            self.initWithRegisters(frontend, self.powerOnRegisters(frontend, cartridge, audio));
+            self.initWithRegisters(frontend, audio, self.powerOnRegisters(frontend, cartridge));
             self.cartridge.clearMemories();
             const pc_lo = @as(u16, self.read_u8(0xfffc));
             const pc_hi = @as(u16, self.read_u8(0xfffd));
@@ -179,16 +179,17 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         /// Reads nothing from `self`.
-        fn powerOnRegisters(self: *Self, frontend: *Frontend, cartridge: Cartridge, audio: *AudioOutput(Frontend)) Registers {
+        fn powerOnRegisters(self: *Self, frontend: *Frontend, cartridge: Cartridge) Registers {
             return .{
                 .cpu = .{ .bus = self, .status = .{ .interrupt_disable = 1 } },
                 .ppu = .{ .cpu = &self.cpu, .frontend = frontend, .bus = self },
-                .apu = .init(&self.cpu, self, audio),
+                .apu = .{ .cpu = &self.cpu, .bus = self },
                 .cartridge = cartridge,
             };
         }
 
-        fn initWithRegisters(self: *Self, frontend: *Frontend, registers: Registers) void {
+        /// Starts the sample window last, because it reads the levels of the channels through the whole system.
+        fn initWithRegisters(self: *Self, frontend: *Frontend, audio: *AudioOutput(Frontend), registers: Registers) void {
             self.* = .{
                 .frontend = frontend,
                 .cpu = registers.cpu,
@@ -199,6 +200,7 @@ pub fn Nes(comptime Frontend: type) type {
                 .total_cpu_cycles = registers.total_cpu_cycles,
                 .cpu_lead_dots = registers.cpu_lead_dots,
             };
+            self.apu.startSampleWindow(audio, self.total_cpu_cycles);
         }
 
         /// Length of every save of a game with this mapper.
@@ -215,7 +217,7 @@ pub fn Nes(comptime Frontend: type) type {
             var audio: AudioOutput(Frontend) = .{ .frontend = undefined, .sample_rate = 44_100, .buffer = &.{} };
             var nes: Self = undefined;
             const cartridge: Cartridge = .withoutRom(mapper, &cartridge_memory);
-            nes.initWithRegisters(undefined, nes.powerOnRegisters(undefined, cartridge, &audio));
+            nes.initWithRegisters(undefined, &audio, nes.powerOnRegisters(undefined, cartridge));
             var counter: state_stream.LengthCounter = .{ .bytes = {} };
             nes.transferState(&counter) catch |err| switch (err) {};
             return counter.position;
@@ -247,11 +249,10 @@ pub fn Nes(comptime Frontend: type) type {
         ) save_file.LoadError!void {
             const state = try save_file.open(bytes, .{ .rom_crc32 = save_file.romCrc32(rom), .save_len = saveLen(cartridge.mapper) });
             var decoder: state_stream.Decoder = .{ .bytes = state };
-            var registers = self.powerOnRegisters(frontend, cartridge, audio);
+            var registers = self.powerOnRegisters(frontend, cartridge);
             try transferRegisters(&registers, &decoder);
-            registers.apu.restartResampling(registers.total_cpu_cycles);
 
-            self.initWithRegisters(frontend, registers);
+            self.initWithRegisters(frontend, audio, registers);
             self.transferMemories(&decoder);
         }
 
@@ -472,9 +473,7 @@ test "skipping every other frame produces the same audio samples and CPU-visible
     try std.testing.expectEqual(@as(usize, 10), skipping.frontend.presented_frames);
     try std.testing.expect(drawn.nes.internal_ram[0] >= 19);
     try std.testing.expect(drawn.frontend.handed_over_samples.max > 0);
-    try std.testing.expectEqual(drawn.frontend.handed_over_samples.count, skipping.frontend.handed_over_samples.count);
-    try std.testing.expectEqual(drawn.frontend.handed_over_samples.checksum.final(), skipping.frontend.handed_over_samples.checksum.final());
-    try std.testing.expectEqualSlices(i16, drawn.audio.pendingSamples(), skipping.audio.pendingSamples());
+    try drawn.expectSameAudio(&skipping);
     try std.testing.expectEqual(drawn.nes.total_cpu_cycles, skipping.nes.total_cpu_cycles);
     try std.testing.expectEqualSlices(u8, &drawn.nes.internal_ram, &skipping.nes.internal_ram);
     try std.testing.expectEqual(drawn.nes.ppu.status, skipping.nes.ppu.status);
@@ -933,7 +932,7 @@ test "fast-forwarding JMP * gives the same state on every scanline as executing 
         0xC8, // INY
         0x8D, 0x14, 0x40, // STA $4014 with A = $80
         0xAE, 0x15, 0x40, 0x86, 0x01, // LDX $4015; STX $01
-        0x8D, 0x11, 0x40, // STA $4011
+        0x8C, 0x11, 0x40, // STY $4011
         0x40, // RTI
     };
     var rom = buildRom(0, 1, &program);
@@ -951,12 +950,12 @@ test "fast-forwarding JMP * gives the same state on every scanline as executing 
 
         try std.testing.expectEqual(reference.nes.total_cpu_cycles, fast_forwarded.nes.total_cpu_cycles);
         try std.testing.expectEqual(reference.nes.cpu_lead_dots, fast_forwarded.nes.cpu_lead_dots);
-        try std.testing.expectEqual(reference.nes.apu.tnd_index_sum, fast_forwarded.nes.apu.tnd_index_sum);
         inline for (.{ "pc", "a", "x", "y", "s", "status" }) |register| {
             try std.testing.expectEqual(@field(reference.nes.cpu, register), @field(fast_forwarded.nes.cpu, register));
         }
     }
     try std.testing.expectEqualSlices(u8, &reference.nes.internal_ram, &fast_forwarded.nes.internal_ram);
+    try reference.expectSameAudio(&fast_forwarded);
     const nmi_count = fast_forwarded.nes.cpu.y;
     try std.testing.expectEqual(@as(u8, frame_count % 256), nmi_count);
 }

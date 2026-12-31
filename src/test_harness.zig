@@ -161,4 +161,12 @@ pub const HeadlessNes = struct {
     pub fn producedSampleCount(self: *const HeadlessNes) usize {
         return self.frontend.handed_over_samples.count + self.audio.pendingSamples().len;
     }
+
+    pub fn expectSameAudio(expected: *const HeadlessNes, actual: *const HeadlessNes) !void {
+        const expected_samples = &expected.frontend.handed_over_samples;
+        const actual_samples = &actual.frontend.handed_over_samples;
+        try std.testing.expectEqual(expected_samples.count, actual_samples.count);
+        try std.testing.expectEqual(expected_samples.checksum.final(), actual_samples.checksum.final());
+        try std.testing.expectEqualSlices(i16, expected.audio.pendingSamples(), actual.audio.pendingSamples());
+    }
 };

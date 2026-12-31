@@ -28,6 +28,7 @@ test {
     _ = @import("./main_loop.zig");
     _ = @import("./apu.zig");
     _ = @import("./audio_output.zig");
+    _ = @import("./sample_window.zig");
     _ = @import("./mapper/mmc3.zig");
     _ = @import("./apu/length_counter.zig");
     _ = @import("./apu/pulse.zig");

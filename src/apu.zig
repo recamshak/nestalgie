@@ -4,6 +4,8 @@ const Triangle = @import("./apu/triangle.zig");
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig");
 const AudioOutput = @import("./audio_output.zig").AudioOutput;
+const ChannelLevels = @import("./sample_window.zig").ChannelLevels;
+const SampleWindow = @import("./sample_window.zig").SampleWindow;
 
 const FrameCtrlPayload = packed struct(u8) {
     _padding: u6 = 0,
@@ -25,65 +27,6 @@ const StatusPayload = packed struct(u8) {
 const SequencerMode = enum(u1) {
     FourSteps = 0,
     FiveSteps = 1,
-};
-
-const cpu_clock_hz: u32 = 1_789_773;
-
-/// Scale of the mixer tables. The unscaled `pulse_table[30] + tnd_table[202]` is about 1.0.
-const mixer_full_scale = 32767.0;
-
-/// Builds a nonlinear mixer table `numerator / (divisor / n + 100)` from https://www.nesdev.org/wiki/APU_Mixer
-fn mixerTable(comptime len: usize, comptime numerator: f64, comptime divisor: f64) [len]i32 {
-    @setEvalBranchQuota(10_000);
-    var table: [len]i32 = undefined;
-    table[0] = 0;
-    for (table[1..], 1..) |*entry, n| {
-        entry.* = @intFromFloat(@round(mixer_full_scale * numerator / (divisor / @as(f64, n) + 100.0)));
-    }
-    return table;
-}
-
-/// Indexed by `pulse1 + pulse2`.
-const pulse_table = mixerTable(31, 95.52, 8128.0);
-/// Indexed by `3 * triangle + 2 * noise + dmc`.
-const tnd_table = mixerTable(203, 163.67, 24329.0);
-
-const mixer_index_fraction_bits = 8;
-/// Longest sample window for which `interpolate` stays within `u32`.
-const max_sample_window_cycles = std.math.maxInt(u32) / (tnd_table.len << mixer_index_fraction_bits);
-
-/// Looks up the mixer table at the average index over a sample window, interpolating between entries.
-fn interpolate(table: []const i32, index_sum: u32, window_cycles: u32) i32 {
-    const index = (index_sum << mixer_index_fraction_bits) / window_cycles;
-    const whole = index >> mixer_index_fraction_bits;
-    const fraction: i32 = @intCast(index & ((1 << mixer_index_fraction_bits) - 1));
-    if (fraction == 0) return table[whole];
-    return table[whole] + ((table[whole + 1] - table[whole]) * fraction >> mixer_index_fraction_bits);
-}
-
-fn tndIndex(triangle: u32, noise: u32, dmc: u32) u32 {
-    return 3 * triangle + 2 * noise + dmc;
-}
-
-fn mix(pulse_index_sum: u32, tnd_index_sum: u32, window_cycles: u32) i32 {
-    return interpolate(&pulse_table, pulse_index_sum, window_cycles) + interpolate(&tnd_table, tnd_index_sum, window_cycles);
-}
-
-/// Integer one-pole high-pass filter that removes the mixer's DC offset.
-const DcBlocker = struct {
-    const fraction_bits = 8;
-    /// The pole is at `1 - 2^-decay_shift`, a cutoff of `sample_rate / 1608` (27 Hz at 44.1 kHz).
-    const decay_shift = 8;
-
-    previous_input: i32,
-    /// Output with `fraction_bits` extra bits of precision.
-    output: i32 = 0,
-
-    fn filter(self: *DcBlocker, input: i32) i16 {
-        self.output += ((input - self.previous_input) << fraction_bits) - (self.output >> decay_shift);
-        self.previous_input = input;
-        return @intCast(std.math.clamp(self.output >> fraction_bits, std.math.minInt(i16), std.math.maxInt(i16)));
-    }
 };
 
 /// What the frame sequencer clocks at one of its steps. See https://www.nesdev.org/wiki/APU_Frame_Counter
@@ -145,56 +88,27 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         cpu: *Cpu,
         /// Memory the DMC fetches its sample bytes from.
         bus: *Bus,
-        audio: *AudioOutput(Frontend),
         /// CPU cycle the APU has run up to.
         elapsed_cycles: u64 = 0,
         /// CPU cycle of the next sample or frame sequencer step.
         next_event_cycle: u64 = 0,
-
-        /// Copy of `audio.sample_rate`, which saves a load through the pointer for every sample.
-        sample_rate: u32,
-        /// `sample_rate × elapsed cycles - cpu_clock_hz × emitted samples` at the start of the sample window.
-        sample_phase: u32 = 0,
-        sample_window_cycles: u32,
-        /// CPU cycle at which the current sample window ends and its sample is emitted.
-        sample_window_end: u64,
-        /// Sums over the current sample window of the `pulse_table` index and the `tnd_table` index.
-        pulse_index_sum: u32 = 0,
-        tnd_index_sum: u32 = 0,
-        dc_blocker: DcBlocker = .{ .previous_input = 0 },
-
-        pub fn init(cpu: *Cpu, bus: *Bus, audio: *AudioOutput(Frontend)) Self {
-            std.debug.assert(audio.sample_rate < cpu_clock_hz);
-            var self: Self = .{
-                .cpu = cpu,
-                .bus = bus,
-                .audio = audio,
-                .sample_rate = audio.sample_rate,
-                .sample_window_cycles = undefined,
-                .sample_window_end = undefined,
-            };
-            self.restartResampling(0);
-            return self;
-        }
+        /// Undefined until `startSampleWindow`.
+        sample_window: SampleWindow(Frontend) = undefined,
 
         /// Starts a sample window at CPU cycle `cycle`, which becomes the cycle the APU has run up to.
-        pub fn restartResampling(self: *Self, cycle: u64) void {
-            const first_window_cycles = std.math.divCeil(u32, cpu_clock_hz, self.sample_rate) catch unreachable;
-            std.debug.assert(first_window_cycles <= max_sample_window_cycles);
+        pub fn startSampleWindow(self: *Self, audio: *AudioOutput(Frontend), cycle: u64) void {
             self.elapsed_cycles = cycle;
-            self.sample_phase = 0;
-            self.sample_window_cycles = first_window_cycles;
-            self.sample_window_end = cycle + first_window_cycles;
-            self.pulse_index_sum = 0;
-            self.tnd_index_sum = 0;
-            // Priming the filter with the current level keeps a silent APU at exactly 0.
-            const pulse_index = self.pulse1.getSample() + self.pulse2.getSample();
-            const tnd_index = tndIndex(self.triangle.getSample(), self.noise.getSample(), self.dmc.getSample());
-            self.dc_blocker = .{ .previous_input = mix(pulse_index, tnd_index, 1) };
+            self.sample_window = .init(audio, cycle, .{
+                .pulse1 = self.pulse1.getSample(),
+                .pulse2 = self.pulse2.getSample(),
+                .triangle = self.triangle.getSample(),
+                .noise = self.noise.getSample(),
+                .dmc = self.dmc.getSample(),
+            });
             self.scheduleNextEvent();
         }
 
-        /// Leaves out the resampling state, which depends on the sample rate. A decoded APU needs `restartResampling`.
+        /// Leaves out the sample window, which depends on the sample rate. A decoded APU needs `startSampleWindow`.
         pub fn transferState(self: *Self, stream: anytype) !void {
             try stream.fields(self, .{
                 .sequencer_mode,
@@ -216,7 +130,6 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
             while (self.elapsed_cycles < cycle) {
                 const batch_end = @min(cycle, self.next_event_cycle);
                 self.advanceChannels(@intCast(batch_end - self.elapsed_cycles));
-                if (self.elapsed_cycles == self.sample_window_end) self.emitSample();
                 self.clockSequencer();
                 self.scheduleNextEvent();
             }
@@ -317,12 +230,18 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         }
 
         fn advanceChannels(self: *Self, cycles: u32) void {
-            self.pulse_index_sum += self.pulse1.advance(cycles) + self.pulse2.advance(cycles);
             const dmc_interrupt_was_set = self.dmc.interrupt;
-            self.tnd_index_sum += tndIndex(self.triangle.advance(cycles), self.noise.advance(cycles), self.dmc.advance(cycles, self.bus));
+            const level_sums: ChannelLevels = .{
+                .pulse1 = self.pulse1.advance(cycles),
+                .pulse2 = self.pulse2.advance(cycles),
+                .triangle = self.triangle.advance(cycles),
+                .noise = self.noise.advance(cycles),
+                .dmc = self.dmc.advance(cycles, self.bus),
+            };
             if (self.dmc.interrupt != dmc_interrupt_was_set) self.updateIrqLine();
             self.elapsed_cycles += cycles;
             self.sequence_tick += @intCast(cycles);
+            self.sample_window.add(self.elapsed_cycles, level_sums);
         }
 
         fn scheduleNextEvent(self: *Self) void {
@@ -330,19 +249,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 if (step.tick > self.sequence_tick) break step.tick;
             } else unreachable;
             const next_step_cycle = self.elapsed_cycles + (next_step_tick - self.sequence_tick);
-            self.next_event_cycle = @min(self.sample_window_end, next_step_cycle);
-        }
-
-        fn emitSample(self: *Self) void {
-            const sample = mix(self.pulse_index_sum, self.tnd_index_sum, self.sample_window_cycles);
-            self.pulse_index_sum = 0;
-            self.tnd_index_sum = 0;
-            self.audio.write(self.dc_blocker.filter(sample));
-
-            // A sample is due at the first cycle where `sample_rate × cycles` reaches `cpu_clock_hz × samples`.
-            self.sample_phase = self.sample_phase + self.sample_window_cycles * self.sample_rate - cpu_clock_hz;
-            self.sample_window_cycles = std.math.divCeil(u32, cpu_clock_hz - self.sample_phase, self.sample_rate) catch unreachable;
-            self.sample_window_end += self.sample_window_cycles;
+            self.next_event_cycle = @min(self.sample_window.end_cycle, next_step_cycle);
         }
 
         fn clockSequencer(self: *Self) void {
@@ -364,24 +271,6 @@ const test_harness = @import("./test_harness.zig");
 const buildRom = test_harness.buildRom;
 const HeadlessNes = test_harness.HeadlessNes;
 const FrameVideo = @import("./frontend.zig").FrameVideo;
-
-test "the sample count follows the sample rate exactly for any buffer size" {
-    const rom = buildRom(0, 1, &.{
-        0xA9, 0x08, 0x8D, 0x01, 0x20, // LDA #$08; STA $2001
-        0x4C, 0x05, 0xC1, // JMP *
-    });
-    const frame_count = 10;
-    for ([_]u32{ 22_050, 32_000, 44_100, 48_000 }) |sample_rate| {
-        for ([_]usize{ 1, 7, 256, 735, 1000, 2048 }) |buffer_len| {
-            var system: HeadlessNes = undefined;
-            try system.initWithAudio(&rom, .{ .sample_rate = sample_rate, .buffer_len = buffer_len });
-            for (0..frame_count) |_| system.nes.run_one_frame(.draw, .{});
-
-            const expected = sample_rate * system.nes.total_cpu_cycles / cpu_clock_hz;
-            try std.testing.expectEqual(expected, system.producedSampleCount());
-        }
-    }
-}
 
 test "a silent APU produces all-zero samples" {
     var system: HeadlessNes = undefined;
@@ -429,8 +318,9 @@ fn startHighPulse(apu: anytype, cycle: u64) void {
     apu.writeRegister(cycle, 0x4003, 0x0F); // period $7FF, length index 1
 }
 
-/// The default 44.1 kHz sample rate puts samples at cycles 41 and 82.
-const second_sample_window_cycles = 41;
+/// The default 44.1 kHz sample rate ends the first two sample windows at these cycles.
+const first_window_end = 41;
+const second_window_end = 82;
 
 /// Silences pulse 1 at `cut_offset` cycles into the second sample window and returns that window's sample.
 fn sampleWithVolumeCutAt(cut_offset: u32) !i16 {
@@ -438,13 +328,8 @@ fn sampleWithVolumeCutAt(cut_offset: u32) !i16 {
     try initIdleSystem(&system);
     const apu = &system.nes.apu;
     startHighPulse(apu, 0);
-    apu.catchUp(apu.sample_window_end);
-    const window_start = apu.elapsed_cycles;
-    const window_end = apu.sample_window_end;
-    try std.testing.expectEqual(second_sample_window_cycles, window_end - window_start);
-
-    apu.writeRegister(window_start + cut_offset, 0x4000, 0xD0); // constant volume 0
-    apu.catchUp(window_end);
+    apu.writeRegister(first_window_end + cut_offset, 0x4000, 0xD0); // constant volume 0
+    apu.catchUp(second_window_end);
     const samples = system.audio.pendingSamples();
     try std.testing.expectEqual(2, samples.len);
     return samples[1];
@@ -452,7 +337,7 @@ fn sampleWithVolumeCutAt(cut_offset: u32) !i16 {
 
 test "a register write in the middle of a sample window takes effect at the cycle it was written" {
     var previous_sample = try sampleWithVolumeCutAt(0);
-    for (1..second_sample_window_cycles + 1) |cut_offset| {
+    for (1..second_window_end - first_window_end + 1) |cut_offset| {
         const sample = try sampleWithVolumeCutAt(@intCast(cut_offset));
         try std.testing.expect(sample > previous_sample);
         previous_sample = sample;
@@ -608,42 +493,6 @@ test "setting the inhibit bit clears a raised frame IRQ" {
     try std.testing.expectEqual(1, system.nes.cpu.interrupt_requests.apu_irq);
     apu.writeRegister(29830, 0x4017, 0x40);
     try std.testing.expectEqual(0, system.nes.cpu.interrupt_requests.apu_irq);
-}
-
-/// Writes `level` to `$4011` at `write_offset` cycles into the second sample window and returns that window's sample.
-fn sampleWithDmcLevelAt(write_offset: u32, level: u8) !i16 {
-    var system: HeadlessNes = undefined;
-    try initIdleSystem(&system);
-    const apu = &system.nes.apu;
-    apu.catchUp(apu.sample_window_end);
-    const window_start = apu.elapsed_cycles;
-    const window_end = apu.sample_window_end;
-    try std.testing.expectEqual(second_sample_window_cycles, window_end - window_start);
-
-    apu.writeRegister(window_start + write_offset, 0x4011, level);
-    apu.catchUp(window_end);
-    const samples = system.audio.pendingSamples();
-    try std.testing.expectEqual(2, samples.len);
-    return samples[1];
-}
-
-test "a $4011 write in the middle of a sample window changes that sample in proportion to when it happens" {
-    try std.testing.expectEqual(0, try sampleWithDmcLevelAt(second_sample_window_cycles, 0x7F));
-    const full_window_sample = try sampleWithDmcLevelAt(0, 0x7F);
-    try std.testing.expect(full_window_sample > 8000);
-
-    // A small level keeps the nonlinear `tnd_table` close to a straight line.
-    const small_level = 0x08;
-    const small_full_window_sample = try sampleWithDmcLevelAt(0, small_level);
-    var previous_sample: i16 = std.math.maxInt(i16);
-    for (0..second_sample_window_cycles + 1) |write_offset| {
-        const cycles_at_level: i32 = @intCast(second_sample_window_cycles - write_offset);
-        const expected = @divTrunc(small_full_window_sample * cycles_at_level, second_sample_window_cycles);
-        const sample = try sampleWithDmcLevelAt(@intCast(write_offset), small_level);
-        try std.testing.expect(sample < previous_sample);
-        try std.testing.expect(@abs(sample - expected) * 100 <= small_full_window_sample);
-        previous_sample = sample;
-    }
 }
 
 test "reading $4015 reports active length counters and the DMC, and clears only the frame IRQ flag" {

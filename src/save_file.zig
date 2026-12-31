@@ -327,15 +327,6 @@ fn discardAudio(system: *HeadlessNes) void {
     system.audio.fill = 0;
 }
 
-fn expectSameAudio(expected: *const HeadlessNes, actual: *const HeadlessNes) !void {
-    try testing.expectEqual(expected.frontend.handed_over_samples.count, actual.frontend.handed_over_samples.count);
-    try testing.expectEqual(
-        expected.frontend.handed_over_samples.checksum.final(),
-        actual.frontend.handed_over_samples.checksum.final(),
-    );
-    try testing.expectEqualSlices(i16, expected.audio.pendingSamples(), actual.audio.pendingSamples());
-}
-
 test "a game restored into a new system continues with the same picture, sound and state on every mapper" {
     testing.log_level = .err;
     for (TestGame.boards) |board| {
@@ -352,8 +343,8 @@ test "a game restored into a new system continues with the same picture, sound a
             var restored: HeadlessNes = undefined;
             try restored.init(rom);
             try load(&restored, rom, bytes);
-            // A restored game restarts its resampling. The sound is comparable once the original does the same.
-            original.nes.apu.restartResampling(original.nes.total_cpu_cycles);
+            // A restored game starts a new sample window. The sound is comparable once the original does the same.
+            original.nes.apu.startSampleWindow(&original.audio, original.nes.total_cpu_cycles);
             for ([_]*HeadlessNes{ &original, &restored }) |system| {
                 discardAudio(system);
                 system.frontend.drawn_pixels = .init();
@@ -365,7 +356,7 @@ test "a game restored into a new system continues with the same picture, sound a
                 try testing.expectEqual(original.frontend.drawn_pixels.final(), restored.frontend.drawn_pixels.final());
                 try testing.expectEqualSlices(u8, &original.nes.internal_ram, &restored.nes.internal_ram);
             }
-            try expectSameAudio(&original, &restored);
+            try original.expectSameAudio(&restored);
             try expectSameSave(&original, &restored, rom);
         }
     }
