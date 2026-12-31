@@ -1,5 +1,5 @@
 //! Files on the mounted FAT volume of drive `drive_number`, through FatFs.
-//! The caller mounts the volume for the duration of each call. The firmware uses an SD card and the host tests a disk image.
+//! The caller mounts the volume with `fat_volume.zig` for the duration of each call.
 //! Paths are UTF-8 and start with `root_path`.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
@@ -198,6 +198,10 @@ pub fn check(result: c.FRESULT) FatError!void {
 
 const DiskImage = @import("DiskImage.zig");
 
+test {
+    _ = @import("fat_volume.zig");
+}
+
 fn expectFolder(path: []const u8, folders: []const []const u8, files: []const []const u8) !void {
     var listing: nestalgie.FolderListing = .init(std.testing.allocator);
     defer listing.deinit();
@@ -231,7 +235,7 @@ test "a file in missing folders with long non-ASCII names is written, listed, re
     const name = "Première sauvegarde – 悪魔城.sav";
     const contents = testContents(0);
 
-    const image: DiskImage = try .init();
+    const image: DiskImage = try .init(.none);
     defer image.deinit();
     try writeFile(folder ++ "/" ++ name, &contents, std.testing.allocator);
     try image.remount();
@@ -246,7 +250,7 @@ test "a file in missing folders with long non-ASCII names is written, listed, re
 }
 
 test "a full volume gives error.SdCardFull and keeps no temporary file" {
-    const image: DiskImage = try .init();
+    const image: DiskImage = try .init(.none);
     defer image.deinit();
     try writeFile("0:/saves/1.sav", "older save", std.testing.allocator);
     const filler = try std.testing.allocator.alloc(u8, (try image.freeClusterCount() - 1) * DiskImage.cluster_size);
@@ -270,7 +274,7 @@ test "a full volume gives error.SdCardFull and keeps no temporary file" {
 }
 
 test "a write to an existing path fails and keeps the file" {
-    const image: DiskImage = try .init();
+    const image: DiskImage = try .init(.none);
     defer image.deinit();
     try writeFile("0:/saves/1.sav", "older save", std.testing.allocator);
     try std.testing.expectError(error.PathAlreadyExists, writeFile("0:/saves/1.sav", "new save", std.testing.allocator));
@@ -336,7 +340,7 @@ const TestSaves = struct {
 
 /// Returns an image with saves 1 to `count`.
 fn imageWithSaves(count: u8) !DiskImage {
-    const image: DiskImage = try .init();
+    const image: DiskImage = try .init(.none);
     errdefer image.deinit();
     for (1..count + 1) |number| try TestSaves.write(@intCast(number));
     try image.remount();

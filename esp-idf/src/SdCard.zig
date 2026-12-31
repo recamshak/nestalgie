@@ -1,32 +1,24 @@
-//! FAT volume of an SD card on the shared SPI bus. `fat_files.zig` handles the files on it.
-//! FatFs mounts the first FAT partition of a card with an MBR, or a volume without a partition table. IDF builds FatFs without GPT
-//! support, so on a GPT card the disk driver of this file presents the first partition as the whole disk.
+//! FAT volume of an SD card on the shared SPI bus. `fat_volume.zig` mounts it, and `fat_files.zig` handles the files on it.
 //! Every operation mounts the card and unmounts it again. This leaves the SPI bus to the LCD and the touch controller, frees the
 //! memory of the file system, and picks up a card inserted later.
 const std = @import("std");
 const nestalgie = @import("nestalgie");
 const fat_files = @import("fat_files.zig");
+const fat_volume = @import("fat_volume.zig");
 const idf = @import("idf.zig");
-const partition_table = @import("partition_table.zig");
 const spi_bus = @import("spi_bus.zig");
 const c = idf.c;
-const SectorRange = partition_table.SectorRange;
+const Sector = @import("partition_table.zig").Sector;
 
 const SdCard = @This();
 
 pub const root_path = fat_files.root_path;
 
-const Access = enum { read_only, read_write };
-
 device: c.sdspi_dev_handle_t,
 
-/// The FatFs disk driver callbacks receive no context pointer.
+/// `fat_volume.Disk` passes no context pointer.
 var card: idf.SdmmcCard = undefined;
-var first_sector: u32 = 0;
-/// Null while the card is mounted for reading.
-var writable_sectors: ?SectorRange = null;
 var transaction_failed = false;
-var volume: c.FATFS = .{};
 
 /// A card starts in SD mode, in which it can respond to the traffic of other devices, and leaves it when it is first mounted.
 /// This must run after `spi_bus.init` and before any other device uses the bus.
@@ -70,7 +62,7 @@ pub fn deleteFile(path: []const u8, allocator: std.mem.Allocator) !void {
     return fat_files.deleteFile(path, allocator);
 }
 
-fn mount(access: Access) !SdCard {
+fn mount(access: fat_volume.Access) !SdCard {
     const device_config: c.sdspi_device_config_t = .{
         .host_id = spi_bus.host,
         .gpio_cs = c.CONFIG_NESTALGIE_SD_PIN_CS,
@@ -85,30 +77,14 @@ fn mount(access: Access) !SdCard {
 
     const host = hostFor(device);
     try idf.check(c.sdmmc_card_init(&host, @ptrCast(&card)));
-    const gpt_partition = try partition_table.firstGptPartition(Disk{});
-    first_sector = if (gpt_partition) |partition| partition.first else 0;
-    writable_sectors = null;
-
-    c.ff_diskio_register(fat_files.drive_number, &disk_driver);
-    errdefer c.ff_diskio_register(fat_files.drive_number, null);
-    errdefer _ = c.f_mount(null, root_path, 0);
-    const mount_now = 1;
-    try fat_files.check(c.f_mount(&volume, root_path, mount_now));
-    if (access == .read_write) writable_sectors = gpt_partition orelse try mountedMbrPartition();
+    try fat_volume.mount(.{ .readSectors = readSectors, .writeSectors = writeSectors }, access);
     return .{ .device = device };
-}
-
-/// Returns the whole card if its volume is outside a partition.
-fn mountedMbrPartition() !SectorRange {
-    if (volume.volbase == 0) return .{ .first = 0, .count = std.math.maxInt(u32) };
-    return try partition_table.mbrPartitionAt(Disk{}, volume.volbase) orelse error.NoPartition;
 }
 
 /// Only logs a failure, because the result of the operation is still valid. The next mount fails if the card is still in use.
 /// Inlining this into its callers would add 1.3 KB of code to internal RAM.
 noinline fn unmount(self: SdCard) void {
-    fat_files.check(c.f_mount(null, root_path, 0)) catch |err| std.log.err("cannot unmount the SD card: {t}", .{err});
-    c.ff_diskio_register(fat_files.drive_number, null);
+    fat_volume.unmount() catch |err| std.log.err("cannot unmount the SD card: {t}", .{err});
     removeDevice(self.device) catch |err| std.log.err("cannot release the SD card: {t}", .{err});
 }
 
@@ -146,58 +122,13 @@ fn doTransaction(slot: c_int, command: [*c]c.sdmmc_command_t) callconv(.c) c.esp
     return result;
 }
 
-const Disk = struct {
-    pub fn readSector(_: Disk, index: u32, sector: *partition_table.Sector) idf.Error!void {
-        try idf.check(c.sdmmc_read_sectors(@ptrCast(&card), sector, index, 1));
-    }
-};
-
-comptime {
-    // FatFs asks the driver for the sector size only when it is built for several sizes.
-    std.debug.assert(c.CONFIG_WL_SECTOR_SIZE == @sizeOf(partition_table.Sector));
+fn readSectors(first: u32, sectors: []Sector) !void {
+    try idf.check(c.sdmmc_read_sectors(@ptrCast(&card), sectors.ptr, first, sectors.len));
 }
 
-const disk_driver: c.ff_diskio_impl_t = .{
-    .init = diskStatus,
-    .status = diskStatus,
-    .read = readDisk,
-    .write = writeDisk,
-    .ioctl = controlDisk,
-};
-
-fn diskStatus(_: u8) callconv(.c) c.DSTATUS {
-    return if (writable_sectors == null) c.STA_PROTECT else 0;
-}
-
-fn readDisk(_: u8, buffer: [*c]u8, sector: u32, count: c_uint) callconv(.c) c.DRESULT {
-    idf.check(c.sdmmc_read_sectors(@ptrCast(&card), buffer, first_sector + sector, count)) catch |err| {
-        std.log.err("cannot read {d} sectors at {d}: {t}", .{ count, sector, err });
-        return c.RES_ERROR;
-    };
-    return c.RES_OK;
-}
-
-fn writeDisk(_: u8, buffer: [*c]const u8, sector: u32, count: c_uint) callconv(.c) c.DRESULT {
-    writeSectors(buffer, .{ .first = first_sector +| sector, .count = count }) catch |err| {
-        std.log.err("cannot write {d} sectors at {d}: {t}", .{ count, sector, err });
-        return c.RES_ERROR;
-    };
-    return c.RES_OK;
-}
-
-fn writeSectors(buffer: [*c]const u8, sectors: SectorRange) !void {
-    const writable = writable_sectors orelse return error.WriteProtected;
-    if (!writable.contains(sectors)) return error.OutsidePartition;
+fn writeSectors(first: u32, sectors: []const Sector) !void {
     transaction_failed = false;
-    try idf.check(c.sdmmc_write_sectors(@ptrCast(&card), buffer, sectors.first, sectors.count));
+    try idf.check(c.sdmmc_write_sectors(@ptrCast(&card), sectors.ptr, first, sectors.len));
     // `sdmmc_write_sectors` returns `ESP_OK` for a failed write of several sectors if the card then reports how many it wrote.
     if (transaction_failed) return error.IncompleteWrite;
-}
-
-fn controlDisk(_: u8, command: u8, _: ?*anyopaque) callconv(.c) c.DRESULT {
-    return switch (command) {
-        // `sdmmc_write_sectors` returns once the card has stored the sectors.
-        c.CTRL_SYNC => c.RES_OK,
-        else => c.RES_PARERR,
-    };
 }
