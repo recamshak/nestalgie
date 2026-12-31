@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// `main/CMakeLists.txt` runs the install step with the Espressif-fork Zig and passes the path option.
-/// The `test` step runs the target-independent frontend logic on the host with upstream Zig, and `test-fat` the file operations.
+/// The `test` step runs the target-independent frontend logic on the host with upstream Zig, and `test-fat` the FAT volume and its files.
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) !void {
         test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     }
 
-    const fat_test_step = b.step("test-fat", "Run the host tests of the file operations against the FatFs of ESP-IDF in IDF_PATH");
+    const fat_test_step = b.step("test-fat", "Run the host tests of the FAT volume and its files against the FatFs of ESP-IDF in IDF_PATH");
     fat_test_step.dependOn(fatTests(b, target, optimize, nestalgie));
 
     const cimport_include = b.option(std.Build.LazyPath, "cimport-include", "Directory holding zig_cimport_bundle.h") orelse {

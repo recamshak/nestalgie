@@ -48,14 +48,11 @@ var planned_fault: ?PlannedFault = null;
 
 /// Returns an empty volume mounted for reading and writing. Only one image can exist at a time.
 pub fn init(table: PartitionTable) !DiskImage {
-    const margin: u32 = if (table == .none) 0 else partition_margin;
-    const self: DiskImage = .{
-        .sectors = try std.testing.allocator.alloc(Sector, margin + volume_sector_count + margin),
-        .table = table,
-    };
+    const volume_sectors = partitionFor(table);
+    const sector_count = volume_sectors.first + volume_sectors.count + volume_sectors.first;
+    const self: DiskImage = .{ .sectors = try std.testing.allocator.alloc(Sector, sector_count), .table = table };
     errdefer std.testing.allocator.free(self.sectors);
     @memset(self.sectors, @splat(stale_byte));
-    const volume_sectors = self.partition();
     try format(self.sectors[volume_sectors.first..][0..volume_sectors.count]);
     self.writePartitionTable(volume_sectors);
     mounted_sectors = self.sectors;
@@ -89,7 +86,11 @@ fn mount(access: fat_volume.Access) !void {
 
 /// Returns the sectors that `init` reserved for the volume, or the whole disk if it has no partition table.
 pub fn partition(self: DiskImage) SectorRange {
-    return .{ .first = if (self.table == .none) 0 else partition_margin, .count = volume_sector_count };
+    return partitionFor(self.table);
+}
+
+fn partitionFor(table: PartitionTable) SectorRange {
+    return .{ .first = if (table == .none) 0 else partition_margin, .count = volume_sector_count };
 }
 
 /// Changes only the partition table, so the volume extends beyond its partition.
@@ -158,7 +159,7 @@ pub fn freeClusterCount(_: DiskImage) !u32 {
     var count: c.DWORD = 0;
     var file_system: [*c]c.FATFS = null;
     try fat_files.check(c.f_getfree(fat_files.root_path, &count, &file_system));
-    // The count stored on the disk can be wrong after a fault. An invalid value makes `f_getfree` count the clusters.
+    // The count stored on the disk can be wrong after a fault. An invalid value makes the second `f_getfree` count the clusters.
     file_system.*.free_clst = std.math.maxInt(u32);
     try fat_files.check(c.f_getfree(fat_files.root_path, &count, &file_system));
     return count;
