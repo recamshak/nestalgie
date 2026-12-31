@@ -1,11 +1,11 @@
 //! Lists the subfolders and games of a folder and lets the player browse them and pick a game with the controller.
 //! It draws text on rows 8 to 231, the area visible on NTSC.
 const std = @import("std");
+const ButtonGestures = @import("./button_gestures.zig");
 const Controller = @import("./controller.zig");
 const font = @import("./font.zig");
 const frontend_contract = @import("./frontend.zig");
 const FolderListing = frontend_contract.FolderListing;
-const ShortcutButton = @import("./button_gestures.zig").ShortcutButton;
 const text_grid = @import("./text_grid.zig");
 const line_length = text_grid.line_length;
 
@@ -30,15 +30,19 @@ pub const Folder = struct {
     name: []const u8,
 };
 
-pub const Action = union(enum) {
+/// What the game list or the save browser asks `MainLoop` for. The slices are valid until the next `update` of the
+/// screen or until it closes.
+pub const Request = union(enum) {
     none,
-    reload,
-    /// File name of the game to start. Valid until the next `load`.
-    start: []const u8,
-    /// Save the running game.
-    save,
-    /// File name of the game whose saves to browse. Valid until the next `load`.
+    start_game: struct {
+        path: []const u8,
+        /// The game starts from a cold start without a save.
+        save: ?[]const u8 = null,
+    },
+    save_running_game,
+    /// Path of the game whose saves to browse.
     browse_saves: []const u8,
+    close_save_browser,
 };
 
 const Entry = union(enum) {
@@ -51,6 +55,8 @@ allocator: std.mem.Allocator,
 starting_folder: Folder,
 /// Path of the current folder, including the path of the starting folder. Empty in the starting folder.
 subfolder_path: std.ArrayList(u8) = .empty,
+/// Holds the path of the last `Request`.
+requested_path: std.ArrayList(u8) = .empty,
 listing: FolderListing,
 folder_failed: bool = false,
 /// Replaces the button hints while a controller is connected, until the player presses another button.
@@ -70,10 +76,11 @@ pub fn init(allocator: std.mem.Allocator, starting_folder: Folder) Menu {
 pub fn deinit(self: *Menu) void {
     self.listing.deinit();
     self.subfolder_path.deinit(self.allocator);
+    self.requested_path.deinit(self.allocator);
 }
 
 /// The path of the folder the menu shows. Valid until the player enters or leaves a folder.
-pub fn currentPath(self: *const Menu) []const u8 {
+fn currentPath(self: *const Menu) []const u8 {
     return if (self.inSubfolder()) self.subfolder_path.items else self.starting_folder.path;
 }
 
@@ -122,7 +129,7 @@ fn scrollToSelected(self: *Menu) void {
 }
 
 /// Reads the current folder and selects its first entry.
-pub fn load(self: *Menu, frontend: anytype) void {
+fn load(self: *Menu, frontend: anytype) void {
     self.listing.clear();
     self.selected = 0;
     self.first_visible = 0;
@@ -189,34 +196,57 @@ pub fn startErrorMessage(err: anyerror) []const u8 {
     };
 }
 
-/// What the release of Select or Start asks for.
-pub fn shortcutAction(self: *const Menu, released: ShortcutButton) Action {
-    return switch (released) {
-        .select => if (self.is_game_loaded) .save else .none,
-        .start => if (self.selectedGame()) |file_name| .{ .browse_saves = file_name } else .none,
+/// Runs once per frame. `released` is the shortcut button released in this frame.
+pub fn update(self: *Menu, frontend: anytype, gestures: *ButtonGestures, released: ?ButtonGestures.ShortcutButton) Request {
+    return self.handleButtons(frontend, gestures, released) catch |err| {
+        self.showStartError(err);
+        return .none;
     };
 }
 
-/// `pressed` holds the new presses. `shortcutAction` handles Select and Start.
-pub fn update(self: *Menu, pressed: Controller.Status) Action {
+fn handleButtons(self: *Menu, frontend: anytype, gestures: *ButtonGestures, released: ?ButtonGestures.ShortcutButton) !Request {
+    if (released) |button| {
+        const request = try self.shortcutRequest(button);
+        // The presses of this frame are not taken, so they act in the next frame if they are still down.
+        if (request != .none) return request;
+    }
+    return self.handlePresses(frontend, gestures.takePresses());
+}
+
+fn shortcutRequest(self: *Menu, released: ButtonGestures.ShortcutButton) !Request {
+    return switch (released) {
+        .select => if (self.is_game_loaded) .save_running_game else .none,
+        .start => if (self.selectedGame()) |file_name| .{ .browse_saves = try self.requestedPath(file_name) } else .none,
+    };
+}
+
+fn requestedPath(self: *Menu, file_name: []const u8) ![]const u8 {
+    self.requested_path.clearRetainingCapacity();
+    try self.requested_path.print(self.allocator, "{s}/{s}", .{ self.currentPath(), file_name });
+    return self.requested_path.items;
+}
+
+fn handlePresses(self: *Menu, frontend: anytype, pressed: Controller.Status) !Request {
     if (pressed == Controller.Status{}) return .none;
     self.message = null;
-    if (self.folder_failed and pressed.a == 1) return .reload;
+    if (self.folder_failed and pressed.a == 1) {
+        self.load(frontend);
+        return .none;
+    }
     if (pressed.b == 1 and self.inSubfolder()) {
         self.leaveSubfolder();
-        return .reload;
+        self.load(frontend);
+        return .none;
     }
     const count = self.entryCount();
     if (count == 0) return .none;
 
     if (pressed.a == 1) switch (self.entry(self.selected)) {
-        .game => |file_name| return .{ .start = file_name },
+        .game => |file_name| return .{ .start_game = .{ .path = try self.requestedPath(file_name) } },
         .folder => |name| {
-            self.enterSubfolder(name) catch |err| {
-                self.showStartError(err);
-                return .none;
-            };
-            return .reload;
+            try self.enterSubfolder(name);
+            self.load(frontend);
+            return .none;
         },
     };
 
