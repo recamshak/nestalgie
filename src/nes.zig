@@ -188,7 +188,7 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        /// Starts the sample window last, because it reads the levels of the channels through the whole system.
+        /// Installs the cartridge before the sample window reads the levels of the channels.
         fn initWithRegisters(self: *Self, frontend: *Frontend, audio: *AudioOutput(Frontend), registers: Registers) void {
             self.* = .{
                 .frontend = frontend,

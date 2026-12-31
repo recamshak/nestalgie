@@ -6,14 +6,13 @@ const Controller = @import("./controller.zig");
 const LoopControl = @import("./frontend.zig").LoopControl;
 const Nes = @import("./nes.zig").Nes;
 
-const max_audio_buffer_len = 2048;
+const audio_buffer_len = 256;
 
 /// Hands two alternating audio buffers to the core and keeps statistics of the samples handed over.
 pub const HeadlessFrontend = struct {
     palette: [64]u8 = std.simd.iota(u8, 64),
     controller1: Controller.Status = .{},
-    audio_storage: [2][max_audio_buffer_len]i16 = undefined,
-    audio_buffer_len: usize,
+    audio_storage: [2][audio_buffer_len]i16 = undefined,
     filling_buffer_index: u1 = 0,
     handed_over_samples: SampleStats = .{},
     /// Frames `Nes.run` runs, drawn or skipped, before `pollInput` stops it.
@@ -56,11 +55,11 @@ pub const HeadlessFrontend = struct {
     }
 
     fn fillingAudioBuffer(self: *HeadlessFrontend) []i16 {
-        return self.audio_storage[self.filling_buffer_index][0..self.audio_buffer_len];
+        return &self.audio_storage[self.filling_buffer_index];
     }
 
     pub fn swapAudioBuffer(self: *HeadlessFrontend, filled: []i16) []i16 {
-        std.debug.assert(filled.ptr == self.fillingAudioBuffer().ptr and filled.len == self.audio_buffer_len);
+        std.debug.assert(filled.ptr == self.fillingAudioBuffer().ptr and filled.len == audio_buffer_len);
         self.handed_over_samples.add(filled);
         self.filling_buffer_index +%= 1;
         return self.fillingAudioBuffer();
@@ -141,19 +140,13 @@ pub const HeadlessNes = struct {
     cartridge_memory: Cartridge.Memory = .{},
     nes: Nes(HeadlessFrontend) = undefined,
 
-    pub const AudioOptions = struct {
-        sample_rate: u32 = 44_100,
-        buffer_len: usize = 256,
-    };
-
     pub fn init(self: *HeadlessNes, rom: []const u8) !void {
-        try self.initWithAudio(rom, .{});
+        try self.initWithSampleRate(rom, 44_100);
     }
 
-    pub fn initWithAudio(self: *HeadlessNes, rom: []const u8, audio: AudioOptions) !void {
-        std.debug.assert(audio.buffer_len <= max_audio_buffer_len);
-        self.* = .{ .frontend = .{ .audio_buffer_len = audio.buffer_len } };
-        self.audio = .init(&self.frontend, audio.sample_rate, self.frontend.fillingAudioBuffer());
+    pub fn initWithSampleRate(self: *HeadlessNes, rom: []const u8, sample_rate: u32) !void {
+        self.* = .{ .frontend = .{} };
+        self.audio = .init(&self.frontend, sample_rate, self.frontend.fillingAudioBuffer());
         self.nes.init(&self.frontend, try Cartridge.load(rom, &self.cartridge_memory), &self.audio);
     }
 

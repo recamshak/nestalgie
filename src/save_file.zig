@@ -431,10 +431,10 @@ test "a save made at one sample rate loads at another and the CPU sees the same"
     const game: TestGame = .init(TestGame.mmc3_board);
     const rom = game.rom();
     var original: HeadlessNes = undefined;
-    try original.initWithAudio(rom, .{ .sample_rate = 48_000 });
+    try original.initWithSampleRate(rom, 48_000);
     runFrames(&original, 77);
     var restored: HeadlessNes = undefined;
-    try restored.initWithAudio(rom, .{ .sample_rate = 22_050 });
+    try restored.initWithSampleRate(rom, 22_050);
     const save = try saveOf(&original, rom);
     defer testing.allocator.free(save);
     try load(&restored, rom, save);

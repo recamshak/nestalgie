@@ -202,9 +202,17 @@ fn sampleWithLevelsAfter(silent_cycles: u32, levels: ChannelLevels) !i16 {
     return audio.pendingSamples()[0];
 }
 
+test "each channel has its own weight in the mix" {
+    // 32767 × 95.52 / (8128 / (pulse1 + pulse2) + 100)
+    try testing.expectEqual(4876, try sampleWithLevelsAfter(0, .{ .pulse1 = 15 }));
+    try testing.expectEqual(8438, try sampleWithLevelsAfter(0, .{ .pulse1 = 15, .pulse2 = 15 }));
+    // 32767 × 163.67 / (24329 / (3 × triangle + 2 × noise + dmc) + 100)
+    try testing.expectEqual(5887, try sampleWithLevelsAfter(0, .{ .triangle = 10 }));
+    try testing.expectEqual(5887, try sampleWithLevelsAfter(0, .{ .noise = 15 }));
+    try testing.expectEqual(5887, try sampleWithLevelsAfter(0, .{ .dmc = 30 }));
+}
+
 test "a level that changes in the middle of a window counts for the cycles that it lasts" {
-    // 32767 × 163.67 / (24329 / 82 + 100)
-    try testing.expectEqual(13519, try sampleWithLevelsAfter(0, .{ .dmc = 82 }));
     for (0..window_cycles_at_44100_hz + 1) |silent_cycles| {
         const cycles_at_level: u32 = @intCast(window_cycles_at_44100_hz - silent_cycles);
         const average_dmc_level = 82 * cycles_at_level / window_cycles_at_44100_hz;
@@ -213,6 +221,8 @@ test "a level that changes in the middle of a window counts for the cycles that 
             try sampleWithLevelsAfter(@intCast(silent_cycles), .{ .dmc = 82 }),
         );
     }
+    // The average level 81 × 20 / 41 lies between two entries of the mixer table.
+    try testing.expect(@abs(try sampleWithLevelsAfter(21, .{ .dmc = 81 }) - 7493) <= 2);
 }
 
 test "channels that keep the levels they start with give samples of exactly 0" {
