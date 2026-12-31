@@ -92,8 +92,8 @@ const first_vblank_scanline = 241;
 const pre_render_scanline = 261;
 /// Dot of a visible scanline by which `v` has moved to the next scanline.
 const scroll_update_dot = 257;
-/// Dot at which the sprite pattern fetches clock the scanline counter of MMC3. This holds when the background uses the
-/// pattern table at $0000 and the sprites use the one at $1000.
+/// Dot at which the sprite pattern fetches clock the scanline counter of the mapper. This holds when the background uses
+/// the pattern table at $0000 and the sprites use the one at $1000.
 const scanline_counter_dot = 260;
 /// Last dot of the pre-render scanline at which the PPU copies the vertical scroll from `t` to `v`. The horizontal
 /// scroll is copied at the same time, although the hardware copies it at dot 257, because that saves one step.
@@ -159,7 +159,9 @@ pub fn PPU(
 
         scanline: u16 = pre_render_scanline,
         odd_frame: bool = false,
-        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter, scroll_reload } = .scanline_start,
+        next_event: enum { scanline_start, sprite_0_hit, scroll_update, scanline_counter, scroll_reload, delayed_irq } = .scanline_start,
+        /// Set while the mapper delays the IRQ of the current scanline.
+        irq_delay_cycles: ?u8 = null,
 
         /// One bit per background pixel of the scanline, most significant bit first, set where the pixel is opaque.
         /// It starts `x` pixels left of the scanline.
@@ -565,11 +567,15 @@ pub fn PPU(
                     return self.stepToScanlineCounter();
                 },
                 .scanline_counter => {
-                    if (self.renderingEnabled()) self.bus.clockScanlineCounter();
-                    return if (self.scanline == pre_render_scanline) self.stepToScrollReload() else self.finishRenderingScanline();
+                    self.irq_delay_cycles = if (self.renderingEnabled()) self.bus.clockScanlineCounter() else null;
+                    return if (self.scanline == pre_render_scanline) self.stepToScrollReload() else self.stepToDelayedIrqOrFinish();
                 },
                 .scroll_reload => {
                     if (self.renderingEnabled()) self.v = self.t;
+                    return self.stepToDelayedIrqOrFinish();
+                },
+                .delayed_irq => {
+                    self.bus.endIrqDelay();
                     return self.finishRenderingScanline();
                 },
             }
@@ -583,6 +589,12 @@ pub fn PPU(
         fn stepToScrollReload(self: *Self) Step {
             self.next_event = .scroll_reload;
             return .{ .end_dot = scroll_reload_dot - register_access_delay_dots, .completes = .nothing };
+        }
+
+        fn stepToDelayedIrqOrFinish(self: *Self) Step {
+            const delay_cycles = self.irq_delay_cycles orelse return self.finishRenderingScanline();
+            self.next_event = .delayed_irq;
+            return .{ .end_dot = scanline_counter_dot + @as(u16, delay_cycles) * dots_per_cpu_cycle, .completes = .nothing };
         }
 
         /// Completes a visible scanline or the pre-render scanline.
@@ -701,7 +713,11 @@ fn TestSystem(comptime Frontend: type) type {
                 return &self.memory;
             }
 
-            pub fn clockScanlineCounter(_: *Bus) void {}
+            pub fn clockScanlineCounter(_: *Bus) ?u8 {
+                return null;
+            }
+
+            pub fn endIrqDelay(_: *Bus) void {}
         };
 
         const Cpu = struct {

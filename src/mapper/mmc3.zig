@@ -5,6 +5,7 @@ const prg_memory = @import("prg_memory.zig");
 const PrgRam = prg_memory.PrgRam;
 const PrgWindows = prg_memory.PrgWindows;
 const prgRomWindow = prg_memory.prgRomWindow;
+const ScanlineCounter = @import("scanline_counter.zig").ScanlineCounter;
 
 const BankSelect = packed struct(u8) {
     register: u3 = 0,
@@ -80,33 +81,6 @@ pub const MMC3 = struct {
 
     pub fn irq(self: *const MMC3) bool {
         return self.scanline_counter.irq;
-    }
-};
-
-const ScanlineCounter = struct {
-    value: u8 = 0,
-    reload_value: u8 = 0,
-    reload_requested: bool = false,
-    irq_enabled: bool = false,
-    irq: bool = false,
-
-    pub fn transferState(self: *ScanlineCounter, stream: anytype) !void {
-        try stream.values(.{ &self.value, &self.reload_value, &self.reload_requested, &self.irq_enabled, &self.irq });
-    }
-
-    fn disableIrq(self: *ScanlineCounter) void {
-        self.irq_enabled = false;
-        self.irq = false;
-    }
-
-    fn clock(self: *ScanlineCounter) void {
-        if (self.value == 0 or self.reload_requested) {
-            self.value = self.reload_value;
-            self.reload_requested = false;
-        } else {
-            self.value -= 1;
-        }
-        if (self.value == 0 and self.irq_enabled) self.irq = true;
     }
 };
 

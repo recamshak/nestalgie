@@ -6,6 +6,7 @@ const CNROM = @import("mapper/cnrom.zig").CNROM;
 const AXROM = @import("mapper/axrom.zig").AXROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
 const VRC2b = @import("mapper/vrc2b.zig").VRC2b;
+const TC0690 = @import("mapper/tc0690.zig").TC0690;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
@@ -35,6 +36,7 @@ pub const Cartridge = struct {
         mmc3: MMC3,
         axrom: AXROM,
         vrc2b: VRC2b,
+        tc0690: TC0690,
     };
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
@@ -62,6 +64,7 @@ pub const Cartridge = struct {
             .mmc1 => |*mmc1| mmc1.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .vrc2b => |*vrc2b| vrc2b.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
+            .tc0690 => |*tc0690| tc0690.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
             .axrom => |*axrom| axrom.write_u8(value, &self.prg_windows, &self.ppu_memory),
             .cnrom => |*cnrom| cnrom.write_u8(value, &self.ppu_memory),
@@ -99,7 +102,7 @@ pub const Cartridge = struct {
             inline else => |*mapper| mapper.prgWindows(),
         };
         switch (self.mapper) {
-            inline .mmc1, .cnrom, .mmc3, .vrc2b => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
+            inline .mmc1, .cnrom, .mmc3, .vrc2b, .tc0690 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
             .nrom, .uxrom, .axrom => {},
         }
         self.ppu_memory.setMirroring(mirroring);
@@ -121,17 +124,25 @@ pub const Cartridge = struct {
         if (self.prgRam()) |prg_ram| @memset(prg_ram, 0);
     }
 
-    /// The PPU calls this once per scanline that fetches patterns.
-    pub fn clockScanlineCounter(self: *Cartridge) void {
+    /// The PPU calls this once per scanline that fetches patterns. Returns the CPU cycles after which the caller must call
+    /// `endIrqDelay`, or null when no IRQ is delayed. The delay ends before the scanline does.
+    pub fn clockScanlineCounter(self: *Cartridge) ?u8 {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
+            .tc0690 => |*tc0690| return tc0690.clockScanlineCounter(),
             .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => {},
         }
+        return null;
+    }
+
+    /// Lets `irq` report the IRQ that `clockScanlineCounter` delayed. Only valid when that function returned a delay.
+    pub fn endIrqDelay(self: *Cartridge) void {
+        self.mapper.tc0690.endIrqDelay();
     }
 
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
-            .mmc3 => |*mmc3| mmc3.irq(),
+            inline .mmc3, .tc0690 => |*mapper| mapper.irq(),
             .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => false,
         };
     }
@@ -148,6 +159,7 @@ pub const Cartridge = struct {
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
             23 => .{ .vrc2b = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
+            48 => .{ .tc0690 = .{ .prg_rom = ines.prg_rom } },
             else => return CartridgeError.UnsupportedMapper,
         };
         const mirroring = if (mapper == .axrom) AXROM.power_on_mirroring else ines.mirroring;
@@ -434,6 +446,84 @@ test "bit 0 of the VRC2b register at $9000 selects the nametable mirroring" {
         cartridge.write_u8(address, value);
         try expectNametables(nametables, &cartridge);
     }
+}
+
+test "TC0690 switches 8 KB of PRG-ROM at $8000 and $A000 and keeps the last 16 KB at $C000" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(48, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectPrgRomBanks(.{ 0, 1, 14, 15 }, &cartridge);
+
+    // Bits 2 to 12 of an address are ignored.
+    cartridge.write_u8(0x9FFC, 13);
+    try expectPrgRomBanks(.{ 13, 1, 14, 15 }, &cartridge);
+    // Bank 23 wraps around to bank 7.
+    cartridge.write_u8(0x9FFD, 23);
+    try expectPrgRomBanks(.{ 13, 7, 14, 15 }, &cartridge);
+}
+
+test "TC0690 switches 2 KB of CHR-ROM in units of 2 KB at $0000 and $0800, and 1 KB from $1000" {
+    var chr_rom: [16 * ppu_memory.chr_size]u8 = undefined;
+    numberChrBanks(&chr_rom);
+    var rom = buildRomWithNumberedBanks(48, 2) ++ chr_rom;
+    rom[5] = 16;
+    var memory: Cartridge.Memory = .{};
+    var cartridge = try Cartridge.load(&rom, &memory);
+    try expectChrBanks(.{ 0, 1, 2, 3, 4, 5, 6, 7 }, &cartridge);
+
+    cartridge.write_u8(0x8002, 9);
+    // The 2 KB bank 130 wraps around to bank 2.
+    cartridge.write_u8(0x9FFF, 130);
+    cartridge.write_u8(0xA000, 101);
+    cartridge.write_u8(0xA001, 102);
+    cartridge.write_u8(0xA002, 103);
+    // The 1 KB bank 131 wraps around to bank 3.
+    cartridge.write_u8(0xBFFF, 131);
+    try expectChrBanks(.{ 18, 19, 4, 5, 101, 102, 103, 3 }, &cartridge);
+}
+
+test "bit 6 of the TC0690 register at $E000 selects the nametable mirroring" {
+    var memory: Cartridge.Memory = .{};
+    numberNametables(&memory);
+    const rom = buildRomWithNumberedBanks(48, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    for ([_]u16{ 0xE000, 0xFFFC }, [_]u8{ 0x40, 0xBF }, [_][4]u8{ .{ 1, 1, 2, 2 }, .{ 1, 2, 1, 2 } }) |address, value, nametables| {
+        cartridge.write_u8(address, value);
+        try expectNametables(nametables, &cartridge);
+    }
+}
+
+test "$C001 makes the TC0690 counter start again from the value at $C000" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(48, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    cartridge.write_u8(0xC002, 0);
+    cartridge.write_u8(0xC000, 256 - 100);
+    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
+
+    cartridge.write_u8(0xC000, 256 - 2);
+    cartridge.write_u8(0xC001, 0);
+    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
+    try std.testing.expect(cartridge.clockScanlineCounter() != null);
+}
+
+test "a bank switch does not end the delay of the TC0690 IRQ, and a later scanline does not start it again" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(48, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    cartridge.write_u8(0xC000, 0xFF);
+    cartridge.write_u8(0xC002, 0);
+    try std.testing.expect(cartridge.clockScanlineCounter() != null);
+
+    cartridge.write_u8(0x8000, 1);
+    try std.testing.expect(!cartridge.irq());
+    cartridge.endIrqDelay();
+    try std.testing.expect(cartridge.irq());
+
+    try std.testing.expectEqual(null, cartridge.clockScanlineCounter());
+    try std.testing.expect(cartridge.irq());
+    cartridge.write_u8(0xC003, 0);
+    try std.testing.expect(!cartridge.irq());
 }
 
 /// Fills every 1 KB bank of `chr` with its own index.

@@ -82,7 +82,8 @@ const Cartridge = @import("./cartridge.zig").Cartridge;
 const MMC1 = @import("./mapper/mmc1.zig").MMC1;
 const HeadlessNes = @import("./test_harness.zig").HeadlessNes;
 
-/// Uses every component on every frame, and changes the bank, the mirroring and the MMC3 IRQ period with the frame number.
+/// Uses every component on every frame, and changes the bank, the mirroring and the period of the scanline IRQ with the
+/// frame number.
 const TestGame = struct {
     const prg_bank_len = 16 * 1024;
     const chr_bank_len = 8 * 1024;
@@ -102,10 +103,12 @@ const TestGame = struct {
         .{ .mapper = 4, .chr = .chr_ram },
         .{ .mapper = 7, .chr = .chr_ram },
         .{ .mapper = 23, .chr = .chr_rom },
+        .{ .mapper = 48, .chr = .chr_rom },
     };
     const mmc1_board: Board = .{ .mapper = 1, .chr = .chr_ram };
     const mmc3_board: Board = .{ .mapper = 4, .chr = .chr_ram };
     const vrc2b_board: Board = .{ .mapper = 23, .chr = .chr_rom };
+    const tc0690_board: Board = .{ .mapper = 48, .chr = .chr_rom };
 
     const reset_address = 0xE100;
 
@@ -165,6 +168,11 @@ const TestGame = struct {
         0x8D, 0x00, 0xE0, 0x8D, 0x01, 0xE0, // STA $E000; STA $E001
         0x40, // RTI
     };
+    const tc0690_irq_handler = [_]u8{
+        0xE6, 0x01, // INC $01
+        0x8D, 0x03, 0xC0, 0x8D, 0x02, 0xC0, // STA $C003; STA $C002
+        0x40, // RTI
+    };
     const mapper_address = 0xE220;
     const single_register_routine = [_]u8{
         0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
@@ -195,6 +203,15 @@ const TestGame = struct {
         0x8D, 0x00, 0x90, // STA $9000
         0x8D, 0x01, 0xB0, 0x8D, 0x02, 0xE0, // STA $B001; STA $E002
     } ++ prg_ram_routine;
+    const tc0690_routine = [_]u8{
+        0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
+        0x8D, 0x02, 0x80, 0x8D, 0x00, 0xA0, // STA $8002; STA $A000
+        0x8D, 0x00, 0xE0, // STA $E000
+        0x4A, 0x8D, 0x01, 0x80, // LSR; STA $8001
+        0x8D, 0x03, 0x80, 0x8D, 0x03, 0xA0, // STA $8003; STA $A003
+        0x8D, 0x00, 0xC0, 0x8D, 0x02, 0xC0, // STA $C000; STA $C002
+        0x60, // RTS
+    };
     const prg_ram_routine = [_]u8{
         0xA6, 0x00, 0xA5, 0x11, 0x9D, 0x00, 0x60, // LDX $00; LDA $11; STA $6000,X
         0x7D, 0x01, 0x60, 0x85, 0x11, // ADC $6001,X; STA $11
@@ -216,11 +233,12 @@ const TestGame = struct {
             place(bank, reset_address, &reset_program);
             place(bank, main_loop_address, &main_loop);
             place(bank, nmi_address, &nmi_handler);
-            place(bank, irq_address, &irq_handler);
+            place(bank, irq_address, if (board.mapper == 48) &tc0690_irq_handler else &irq_handler);
             place(bank, mapper_address, switch (board.mapper) {
                 1 => &mmc1_routine,
                 4 => &mmc3_routine,
                 23 => &vrc2b_routine,
+                48 => &tc0690_routine,
                 else => &single_register_routine,
             });
             for ([_]u16{ nmi_address, reset_address, irq_address }, 0..) |address, index| {
@@ -354,6 +372,17 @@ test "the test game covers the state that is hard to restore" {
     try testing.expect(vrc2b.prg_banks[0] > 1 and vrc2b.prg_banks[1] > 1);
     try testing.expect(vrc2b.chr_banks[0] > 7 and vrc2b.chr_banks[7] > 7);
     try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
+
+    const tc0690_game: TestGame = .init(TestGame.tc0690_board);
+    try system.init(tc0690_game.rom());
+    runFrames(&system, 77);
+
+    const tc0690 = &nes.cartridge.mapper.tc0690;
+    try testing.expect(tc0690.scanline_counter.irq_enabled and tc0690.scanline_counter.value > 0);
+    try testing.expect(nes.internal_ram[1] > 0);
+    try testing.expect(tc0690.prg_banks[0] > 1 and tc0690.prg_banks[1] > 1);
+    try testing.expect(tc0690.chr_2kb_banks[0] > 1 and tc0690.chr_2kb_banks[1] > 1);
+    try testing.expect(tc0690.chr_1kb_banks[0] > 7 and tc0690.chr_1kb_banks[3] > 7);
 }
 
 test "a save made at one sample rate loads at another and the CPU sees the same" {
@@ -460,7 +489,7 @@ test "a change to the layout of the state needs a new format version" {
         }
     }
     // Increase `format_version` whenever the second value changes, unless only the values of this test changed.
-    try testing.expectEqualDeep(.{ 1, 329001359 }, .{ format_version, layout.final() });
+    try testing.expectEqualDeep(.{ 1, 475462467 }, .{ format_version, layout.final() });
 }
 
 /// Gives every flag a different sequence of values over all rounds, so that no two flags can be swapped unnoticed.
@@ -590,6 +619,12 @@ fn fillWithDistinctValues(system: *HeadlessNes, flag_pattern: FlagPattern) void 
         .vrc2b => |*vrc2b| {
             vrc2b.prg_banks = .{ 0x15, 0x16 };
             vrc2b.chr_banks = .{ 20, 21, 22, 23, 24, 25, 26, 27 };
+        },
+        .tc0690 => |*tc0690| {
+            tc0690.prg_banks = .{ 0x25, 0x26 };
+            tc0690.chr_2kb_banks = .{ 30, 31 };
+            tc0690.chr_1kb_banks = .{ 32, 33, 34, 35 };
+            tc0690.scanline_counter = .{ .value = 36, .reload_value = 37, .reload_requested = flags.next(), .irq_enabled = flags.next(), .irq = flags.next() };
         },
         inline else => |*mapper| mapper.selected_bank = 13,
     }

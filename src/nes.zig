@@ -128,8 +128,16 @@ pub fn Nes(comptime Frontend: type) type {
             }
         }
 
-        pub fn clockScanlineCounter(self: *Self) void {
-            self.cartridge.clockScanlineCounter();
+        /// See `Cartridge.clockScanlineCounter`.
+        pub fn clockScanlineCounter(self: *Self) ?u8 {
+            const irq_delay_cycles = self.cartridge.clockScanlineCounter();
+            self.updateMapperIrq();
+            return irq_delay_cycles;
+        }
+
+        /// See `Cartridge.endIrqDelay`.
+        pub fn endIrqDelay(self: *Self) void {
+            self.cartridge.endIrqDelay();
             self.updateMapperIrq();
         }
 
@@ -476,6 +484,41 @@ test "the scanline IRQ of MMC3 interrupts the idle CPU once and returns to it" {
         system.nes.run_one_frame(video, .{});
         try std.testing.expectEqual(1, system.nes.internal_ram[0]);
         try std.testing.expectEqual(mmc3_irq_idle_address, system.nes.cpu.pc);
+    }
+}
+
+test "the scanline IRQ of TC0690 comes late in the scanline in which the counter reaches 256" {
+    const idle_address = 0xC116;
+    const handler_address = 0xC119;
+    var rom = buildRom(48, 2, &enable_background ++ [_]u8{
+        0xA9, 0x40, 0x8D, 0x17, 0x40, // LDA #$40; STA $4017 (inhibits the APU frame IRQ)
+        0xA9, 0xEC, 0x8D, 0x00, 0xC0, // LDA #236; STA $C000
+        0x8D, 0x01, 0xC0, // STA $C001
+        0x8D, 0x02, 0xC0, // STA $C002
+        0x58, // CLI
+        0x4C, 0x16, 0xC1, // JMP *
+        // IRQ handler
+        0xE6, 0x00, // INC $00
+        0x8D, 0x03, 0xC0, // STA $C003
+        0x40, // RTI
+    });
+    test_harness.setIrqHandler(&rom, handler_address);
+    for ([_]FrameVideo{ .draw, .skip }) |video| {
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
+
+        // The pre-render scanline clocks the counter first, so the 20th clock is in scanline 18.
+        const scanlines_before_irq = 1 + 18;
+        for (0..scanlines_before_irq) |_| _ = system.nes.runScanline(video);
+        try std.testing.expectEqual(idle_address, system.nes.cpu.pc);
+        // The delay leaves time to enter the handler before the next scanline, but not to run its first instruction.
+        _ = system.nes.runScanline(video);
+        try std.testing.expectEqual(handler_address, system.nes.cpu.pc);
+
+        system.nes.run_one_frame(video, .{});
+        system.nes.run_one_frame(video, .{});
+        try std.testing.expectEqual(1, system.nes.internal_ram[0]);
+        try std.testing.expectEqual(idle_address, system.nes.cpu.pc);
     }
 }
 
