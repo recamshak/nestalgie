@@ -15,12 +15,15 @@ const save_file = @import("./save_file.zig");
 const state_stream = @import("./state_stream.zig");
 
 const oam_dma_cycles: u32 = 513;
+/// A store with absolute addressing writes in its last cycle. The IRQ counter of a mapper treats every register write like
+/// one, so it starts up to 3 cycles early after an instruction with another addressing mode or a read-modify-write one.
+const absolute_store_cycles = 4;
 const internal_ram_len = 2048;
 /// An instruction takes up to 8 cycles, plus an OAM DMA that starts on an odd cycle.
 const max_cpu_lead_dots = (8 + oam_dma_cycles + 1) * dots_per_cpu_cycle;
 
 /// Bytes that `Nes.transferRegisters` encodes, whatever the mapper.
-pub const registers_len = 438;
+pub const registers_len = 442;
 /// Length of the state in a save. It is the same for every cartridge.
 pub const state_len = registers_len + internal_ram_len + Cartridge.memories_len;
 
@@ -52,12 +55,17 @@ pub fn Nes(comptime Frontend: type) type {
         internal_ram: [internal_ram_len]u8 = @splat(0),
         /// Copy of an instruction whose bytes are not adjacent in memory.
         split_instruction: [CPU.max_instruction_length]u8 = undefined,
-        oam_dma_pending: CPU.HotFlag = .clear,
+        /// Set by an instruction after which `runCpuBatch` has to stop. A single flag saves a check per instruction.
+        batch_end_requested: CPU.HotFlag = .clear,
+        /// Only set together with `batch_end_requested`.
+        oam_dma_pending: bool = false,
         /// Excludes `batch_cycles`.
         total_cpu_cycles: u64 = 0,
-        /// CPU cycles that `runCpuUntil` has run and not yet added to `total_cpu_cycles`. Counting them in 32 bits saves
+        /// CPU cycles that `runCpuBatch` has run and not yet added to `total_cpu_cycles`. Counting them in 32 bits saves
         /// a 64-bit addition in memory for every instruction.
         batch_cycles: u32 = 0,
+        /// CPU cycles of the current batch that the IRQ counter of the mapper has counted.
+        irq_counter_batch_cycles: u32 = 0,
         /// PPU dots the CPU has run since the start of the current scanline. The excess carries into the next scanline.
         cpu_lead_dots: u32 = 0,
 
@@ -114,15 +122,19 @@ pub fn Nes(comptime Frontend: type) type {
                 0x4000...0x4013, 0x4015, 0x4017 => self.apu.writeRegister(self.currentCycle(), address, value),
                 0x4014 => {
                     self.ppu.dmaCopy(self.oamDmaSource(value));
-                    self.oam_dma_pending = .set;
+                    self.oam_dma_pending = true;
+                    self.batch_end_requested = .set;
                 },
                 0x4016 => self.controller.latch(),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
                     // The DMC fetches the samples that are already due from the banks mapped before the write.
                     self.apu.catchUp(self.currentCycle());
+                    self.runIrqCounterUntil(self.batch_cycles + absolute_store_cycles);
                     self.cartridge.write_u8(address, value);
                     self.updateMapperIrq();
+                    // The write can change the cycle of the next IRQ.
+                    if (self.cartridge.cpuCycleIrqCounter() != null) self.batch_end_requested = .set;
                 },
                 else => {},
             }
@@ -138,6 +150,14 @@ pub fn Nes(comptime Frontend: type) type {
         /// See `Cartridge.endIrqDelay`.
         pub fn endIrqDelay(self: *Self) void {
             self.cartridge.endIrqDelay();
+            self.updateMapperIrq();
+        }
+
+        /// Runs the IRQ counter of a mapper that counts CPU cycles up to a cycle of the current batch.
+        inline fn runIrqCounterUntil(self: *Self, batch_cycles: u32) void {
+            const counter = self.cartridge.cpuCycleIrqCounter() orelse return;
+            counter.runCpuCycles(batch_cycles - self.irq_counter_batch_cycles);
+            self.irq_counter_batch_cycles = batch_cycles;
             self.updateMapperIrq();
         }
 
@@ -289,23 +309,48 @@ pub fn Nes(comptime Frontend: type) type {
             return last_step.completes == .frame;
         }
 
-        /// CPU cycle at which the current instruction started.
+        /// CPU cycle at which the current instruction started. APU register writes take effect at this cycle.
         fn currentCycle(self: *const Self) u64 {
             return self.total_cpu_cycles + self.batch_cycles;
         }
 
         /// Runs whole instructions until the CPU reaches `end_dot` of the current scanline.
         fn runCpuUntil(self: *Self, end_dot: u32) void {
-            if (self.cpu_lead_dots >= end_dot) return;
-            const min_cycles = std.math.divCeil(u32, end_dot - self.cpu_lead_dots, dots_per_cpu_cycle) catch unreachable;
+            while (self.cpu_lead_dots < end_dot) {
+                const cycles_until_end = std.math.divCeil(u32, end_dot - self.cpu_lead_dots, dots_per_cpu_cycle) catch unreachable;
+                const cycles = self.runCpuBatch(@min(cycles_until_end, self.cyclesUntilMapperIrq()));
+                self.endBatch(cycles);
+                self.cpu_lead_dots += cycles * dots_per_cpu_cycle;
+            }
+        }
+
+        /// The largest integer when the mapper has no counter for CPU cycles or the counter is stopped.
+        inline fn cyclesUntilMapperIrq(self: *Self) u32 {
+            const no_irq = std.math.maxInt(u32);
+            const counter = self.cartridge.cpuCycleIrqCounter() orelse return no_irq;
+            return counter.cyclesUntilOverflow() orelse no_irq;
+        }
+
+        /// Runs whole instructions for at least `min_cycles`, or up to one that requests the end of the batch. Returns the
+        /// CPU cycles taken. Inlined into its caller, the loop runs out of registers on Xtensa.
+        noinline fn runCpuBatch(self: *Self, min_cycles: u32) u32 {
             var cycles: u32 = 0;
             while (cycles < min_cycles) {
                 self.batch_cycles = cycles;
-                cycles += if (self.cpu.isIdle()) repeatedJumpCycles(min_cycles - cycles) else self.executeInstruction();
+                cycles += if (self.cpu.isIdle()) repeatedJumpCycles(min_cycles - cycles) else self.cpu.execute_next_op();
+                if (self.batch_end_requested.isSet()) {
+                    cycles += self.finishRequestedBatchEnd(cycles);
+                    break;
+                }
             }
+            return cycles;
+        }
+
+        inline fn endBatch(self: *Self, cycles: u32) void {
+            self.runIrqCounterUntil(cycles);
+            self.irq_counter_batch_cycles = 0;
             self.batch_cycles = 0;
             self.total_cpu_cycles += cycles;
-            self.cpu_lead_dots += cycles * dots_per_cpu_cycle;
         }
 
         /// The cycles of the whole jumps that an idle CPU executes in at least `min_cycles`.
@@ -316,19 +361,21 @@ pub fn Nes(comptime Frontend: type) type {
 
         /// Executes one instruction, plus the OAM DMA it triggers, and returns the CPU cycles taken.
         pub fn stepCpu(self: *Self) u32 {
-            const cycles = self.executeInstruction();
-            self.total_cpu_cycles += cycles;
+            var cycles = self.cpu.execute_next_op();
+            if (self.batch_end_requested.isSet()) cycles += self.finishRequestedBatchEnd(cycles);
+            self.endBatch(cycles);
             return cycles;
         }
 
-        /// `stepCpu` without counting the cycles. APU register writes take effect at the first cycle of the instruction.
-        inline fn executeInstruction(self: *Self) u32 {
-            const cycles = self.cpu.execute_next_op();
-            if (!self.oam_dma_pending.isSet()) return cycles;
-            self.oam_dma_pending = .clear;
+        /// Runs the OAM DMA if the last instruction started one, and returns its CPU cycles. `cycles` are those of the
+        /// batch so far.
+        noinline fn finishRequestedBatchEnd(self: *Self, cycles: u32) u32 {
+            self.batch_end_requested = .clear;
+            if (!self.oam_dma_pending) return 0;
+            self.oam_dma_pending = false;
             // The DMA waits one extra cycle to start on an even (get) cycle.
-            const starts_on_odd_cycle = (self.currentCycle() + cycles) % 2 == 1;
-            return cycles + oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
+            const starts_on_odd_cycle = (self.total_cpu_cycles + cycles) % 2 == 1;
+            return oam_dma_cycles + @intFromBool(starts_on_odd_cycle);
         }
     };
 }
@@ -432,9 +479,9 @@ test "UxROM switches PRG banks of a read-only ROM" {
     try std.testing.expectEqualSlices(u8, &.{ 2, 0x5A, 3 }, system.nes.internal_ram[0..3]);
 }
 
-test "PRG-RAM of MMC1, MMC3 and VRC2b is writable, readable and a source of OAM DMA" {
-    inline for (.{ 1, 4, 23 }) |mapper| {
-        const rom = buildRom(mapper, 2, &.{
+test "PRG-RAM of MMC1, MMC3, VRC2b and VRC6a is writable, readable and a source of OAM DMA" {
+    inline for (.{ 1, 4, 23, 24 }) |mapper| {
+        const rom = buildRom(mapper, 1, &.{
             0xA9, 0x5A, 0x8D, 0x03, 0x7F, // LDA #$5A; STA $7F03
             0xAD, 0x03, 0x7F, 0x85, 0x00, // LDA $7F03; STA $00
             0xA9, 0x7F, 0x8D, 0x14, 0x40, // LDA #$7F; STA $4014
@@ -520,6 +567,106 @@ test "the scanline IRQ of TC0690 comes late in the scanline in which the counter
         try std.testing.expectEqual(1, system.nes.internal_ram[0]);
         try std.testing.expectEqual(idle_address, system.nes.cpu.pc);
     }
+}
+
+/// Starts the IRQ counter of VRC6a. The CPU cycle `vrc6a_irq_start_cycle` is the first one that it counts.
+fn vrc6aIrqStart(reload_value: u8, control: u8) [11]u8 {
+    return .{
+        0xA9, reload_value, 0x8D, 0x00, 0xF0, // LDA #reload_value; STA $F000
+        0xA9, control, 0x8D, 0x01, 0xF0, // LDA #control; STA $F001
+        0x58, // CLI
+    };
+}
+const vrc6a_irq_start_cycle = 2 + 4 + 2 + 4;
+const vrc6a_irq_code_address = test_harness.program_address + 11;
+
+/// Code at `vrc6a_irq_code_address`.
+const vrc6a_irq_idle_loop = [_]u8{ 0x4C, vrc6a_irq_code_address & 0xFF, vrc6a_irq_code_address >> 8 }; // JMP *
+
+const VrcIrqMode = enum(u8) { scanline = 0b000, cycle = 0b100 };
+
+/// Runs `code` with a running IRQ counter and returns the CPU cycle at which the first instruction of the handler starts.
+fn vrc6aIrqHandlerCycle(mode: VrcIrqMode, reload_value: u8, code: []const u8) !u64 {
+    const handler_address = 0xE000;
+    const nop = 0xEA;
+    var rom = buildRom(24, 1, &vrc6aIrqStart(reload_value, 0b010 | @backingInt(mode)));
+    const prg_rom = test_harness.prgBank(&rom, 0);
+    @memcpy(prg_rom[vrc6a_irq_code_address % prg_rom.len ..][0..code.len], code);
+    @memset(prg_rom[handler_address % prg_rom.len ..][0..0x1000], nop);
+    test_harness.setIrqHandler(&rom, handler_address);
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    while (system.nes.cpu.pc < handler_address) _ = system.nes.runScanline(.draw);
+    const nop_cycles = 2;
+    return system.nes.total_cpu_cycles - nop_cycles * (system.nes.cpu.pc - handler_address);
+}
+
+test "the CPU takes the IRQ of VRC6a at the first instruction boundary after the counter overflows" {
+    const nops: [512]u8 = @splat(0xEA);
+    const oam_dma = [_]u8{ 0x8D, 0x14, 0x40, 0x4C, (vrc6a_irq_code_address + 3) & 0xFF, vrc6a_irq_code_address >> 8 }; // STA $4014; JMP *
+    const code_cycle = vrc6a_irq_start_cycle + 2;
+    const interrupt_entry_cycles = 7;
+
+    const cases = [_]struct { mode: VrcIrqMode, reload_value: u8, code: []const u8, irq_cycle: u64 }{
+        // Due after 16 cycles, exactly at a boundary between two `NOP`.
+        .{ .mode = .cycle, .reload_value = 0xF0, .code = &nops, .irq_cycle = vrc6a_irq_start_cycle + 16 },
+        .{ .mode = .cycle, .reload_value = 0xEF, .code = &nops, .irq_cycle = vrc6a_irq_start_cycle + 18 },
+        .{ .mode = .cycle, .reload_value = 0x00, .code = &nops, .irq_cycle = vrc6a_irq_start_cycle + 256 },
+        .{ .mode = .cycle, .reload_value = 0xF0, .code = &vrc6a_irq_idle_loop, .irq_cycle = code_cycle + 5 * 3 },
+        // 341 dots last 113 2/3 cycles, and 3 × 341 dots last 341 cycles.
+        .{ .mode = .scanline, .reload_value = 0xFF, .code = &nops, .irq_cycle = vrc6a_irq_start_cycle + 114 },
+        .{ .mode = .scanline, .reload_value = 0xFD, .code = &nops, .irq_cycle = vrc6a_irq_start_cycle + 342 },
+        .{ .mode = .scanline, .reload_value = 0xFD, .code = &vrc6a_irq_idle_loop, .irq_cycle = code_cycle + 113 * 3 },
+        // Due after 341 cycles, during the DMA.
+        .{ .mode = .scanline, .reload_value = 0xFD, .code = &oam_dma, .irq_cycle = code_cycle + 4 + 513 },
+        // Due after 682 cycles, of which the DMA takes 513.
+        .{ .mode = .scanline, .reload_value = 0xFA, .code = &oam_dma, .irq_cycle = code_cycle + 4 + 513 + 55 * 3 },
+    };
+    for (cases) |case| {
+        const handler_cycle = try vrc6aIrqHandlerCycle(case.mode, case.reload_value, case.code);
+        try std.testing.expectEqual(case.irq_cycle + interrupt_entry_cycles, handler_cycle);
+    }
+}
+
+test "an acknowledge of the VRC6a IRQ keeps the counter running only if bit 0 of the control register is set" {
+    const handler = [_]u8{
+        0xE6, 0x00, // INC $00
+        0x8D, 0x02, 0xF0, // STA $F002
+        0x40, // RTI
+    };
+    const cases = [_]struct { control: u8, irqs: u8 }{ .{ .control = 0b010, .irqs = 1 }, .{ .control = 0b011, .irqs = 20 } };
+    for (cases) |case| {
+        const reload_value = 256 - 10;
+        var rom = buildRom(24, 1, &(vrc6aIrqStart(reload_value, case.control) ++ vrc6a_irq_idle_loop ++ handler));
+        test_harness.setIrqHandler(&rom, vrc6a_irq_code_address + vrc6a_irq_idle_loop.len);
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
+
+        for (0..205) |_| _ = system.nes.runScanline(.draw);
+
+        try std.testing.expectEqual(case.irqs, system.nes.internal_ram[0]);
+        try std.testing.expect(system.nes.cpu.isIdle());
+    }
+}
+
+test "a write to the VRC6a IRQ control register acknowledges the IRQ and restarts the counter" {
+    const nops: [10]u8 = @splat(0xEA);
+    const rom = buildRom(24, 1, &([_]u8{
+        0xA9, 0xF0, 0x8D, 0x00, 0xF0, // LDA #$F0; STA $F000
+        0xA9, 0x06, 0x8D, 0x01, 0xF0, // LDA #$06; STA $F001
+    } ++ nops ++ [_]u8{ 0x8D, 0x01, 0xF0 } ++ nops)); // STA $F001
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    const nes = &system.nes;
+
+    for (0..4 + nops.len) |_| _ = nes.stepCpu();
+    try std.testing.expectEqual(1, nes.cpu.interrupt_requests.mapper_irq);
+    _ = nes.stepCpu();
+    for (0..16 / 2) |_| {
+        try std.testing.expectEqual(0, nes.cpu.interrupt_requests.mapper_irq);
+        _ = nes.stepCpu();
+    }
+    try std.testing.expectEqual(1, nes.cpu.interrupt_requests.mapper_irq);
 }
 
 test "the CPU ignores the IRQ line while its interrupt disable flag is set" {

@@ -7,6 +7,8 @@ const AXROM = @import("mapper/axrom.zig").AXROM;
 const MMC3 = @import("mapper/mmc3.zig").MMC3;
 const VRC2b = @import("mapper/vrc2b.zig").VRC2b;
 const TC0690 = @import("mapper/tc0690.zig").TC0690;
+const VRC6a = @import("mapper/vrc6a.zig").VRC6a;
+const VrcIrq = @import("mapper/vrc_irq.zig").VrcIrq;
 const ppu_memory = @import("mapper/ppu_memory.zig");
 const PpuMemory = ppu_memory.PpuMemory;
 const prg_memory = @import("mapper/prg_memory.zig");
@@ -17,8 +19,8 @@ const INes = @import("ines.zig");
 
 pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
 
-/// Length of the longest mapper state, which is the one of MMC3.
-const mapper_state_len = 14;
+/// Length of the longest mapper state, which is the one of VRC6a.
+const mapper_state_len = 18;
 
 pub const Cartridge = struct {
     mapper: Mapper,
@@ -37,6 +39,7 @@ pub const Cartridge = struct {
         axrom: AXROM,
         vrc2b: VRC2b,
         tc0690: TC0690,
+        vrc6a: VRC6a,
     };
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
@@ -65,6 +68,7 @@ pub const Cartridge = struct {
             .mmc3 => |*mmc3| mmc3.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .vrc2b => |*vrc2b| vrc2b.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .tc0690 => |*tc0690| tc0690.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
+            .vrc6a => |*vrc6a| vrc6a.write_u8(address, value, &self.prg_windows, &self.ppu_memory),
             .uxrom => |*uxrom| uxrom.write_u8(value, &self.prg_windows),
             .axrom => |*axrom| axrom.write_u8(value, &self.prg_windows, &self.ppu_memory),
             .cnrom => |*cnrom| cnrom.write_u8(value, &self.ppu_memory),
@@ -102,7 +106,7 @@ pub const Cartridge = struct {
             inline else => |*mapper| mapper.prgWindows(),
         };
         switch (self.mapper) {
-            inline .mmc1, .cnrom, .mmc3, .vrc2b, .tc0690 => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
+            inline .mmc1, .cnrom, .mmc3, .vrc2b, .tc0690, .vrc6a => |*mapper| mapper.mapChrWindows(&self.ppu_memory),
             .nrom, .uxrom, .axrom => {},
         }
         self.ppu_memory.setMirroring(mirroring);
@@ -130,7 +134,7 @@ pub const Cartridge = struct {
         switch (self.mapper) {
             .mmc3 => |*mmc3| mmc3.clockScanlineCounter(),
             .tc0690 => |*tc0690| return tc0690.clockScanlineCounter(),
-            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => {},
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b, .vrc6a => {},
         }
         return null;
     }
@@ -140,9 +144,14 @@ pub const Cartridge = struct {
         self.mapper.tc0690.endIrqDelay();
     }
 
+    /// Null when the mapper has no IRQ counter that counts CPU cycles.
+    pub inline fn cpuCycleIrqCounter(self: *Cartridge) ?*VrcIrq {
+        return if (self.mapper == .vrc6a) &self.mapper.vrc6a.irq_counter else null;
+    }
+
     pub fn irq(self: *const Cartridge) bool {
         return switch (self.mapper) {
-            inline .mmc3, .tc0690 => |*mapper| mapper.irq(),
+            inline .mmc3, .tc0690, .vrc6a => |*mapper| mapper.irq(),
             .nrom, .mmc1, .uxrom, .cnrom, .axrom, .vrc2b => false,
         };
     }
@@ -159,6 +168,7 @@ pub const Cartridge = struct {
             4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
             23 => .{ .vrc2b = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
+            24 => .{ .vrc6a = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
             48 => .{ .tc0690 = .{ .prg_rom = ines.prg_rom } },
             else => return CartridgeError.UnsupportedMapper,
         };
@@ -524,6 +534,57 @@ test "a bank switch does not end the delay of the TC0690 IRQ, and a later scanli
     try std.testing.expect(cartridge.irq());
     cartridge.write_u8(0xC003, 0);
     try std.testing.expect(!cartridge.irq());
+}
+
+test "VRC6a switches 16 KB of PRG-ROM at $8000 and 8 KB at $C000 and keeps the last 8 KB at $E000" {
+    var memory: Cartridge.Memory = .{};
+    const rom = buildRomWithNumberedBanks(24, 8);
+    var cartridge = try Cartridge.load(&rom, &memory);
+
+    // The bits 2 to 11 of an address are ignored.
+    cartridge.write_u8(0x8FFF, 3);
+    cartridge.write_u8(0xC000, 13);
+    try expectPrgRomBanks(.{ 6, 7, 13, 15 }, &cartridge);
+    // The 16 KB bank 13 wraps around to bank 5, and the 8 KB bank 18 to bank 2.
+    cartridge.write_u8(0x8000, 13);
+    cartridge.write_u8(0xCFFF, 18);
+    try expectPrgRomBanks(.{ 10, 11, 2, 15 }, &cartridge);
+}
+
+test "VRC6a switches eight 1 KB CHR banks" {
+    var chr_rom: [16 * ppu_memory.chr_size]u8 = undefined;
+    numberChrBanks(&chr_rom);
+    var rom = buildRomWithNumberedBanks(24, 2) ++ chr_rom;
+    rom[5] = 16;
+    var memory: Cartridge.Memory = .{};
+    var cartridge = try Cartridge.load(&rom, &memory);
+
+    // Bank 131 wraps around to bank 3.
+    const addresses = [_]u16{ 0xD000, 0xD001, 0xD002, 0xDFFF, 0xE000, 0xE001, 0xE002, 0xEFFF };
+    for (addresses, [_]u8{ 101, 102, 103, 104, 105, 106, 107, 131 }) |address, bank| cartridge.write_u8(address, bank);
+    try expectChrBanks(.{ 101, 102, 103, 104, 105, 106, 107, 3 }, &cartridge);
+}
+
+test "$B003 selects the nametable mirroring of VRC6a, and the sound registers have no effect" {
+    var memory: Cartridge.Memory = .{};
+    numberNametables(&memory);
+    const rom = buildRomWithNumberedBanks(24, 2);
+    var cartridge = try Cartridge.load(&rom, &memory);
+    const cases = [_]struct { value: u8, nametables: [4]u8 }{
+        .{ .value = 0x20, .nametables = .{ 1, 2, 1, 2 } },
+        .{ .value = 0x24, .nametables = .{ 1, 1, 2, 2 } },
+        .{ .value = 0x28, .nametables = .{ 1, 1, 1, 1 } },
+        .{ .value = 0x2C, .nametables = .{ 2, 2, 2, 2 } },
+    };
+    const sound_registers = [_]u16{ 0x9000, 0x9001, 0x9002, 0x9003, 0xA000, 0xA001, 0xA002, 0xB000, 0xB001, 0xB002 };
+    for ([_]u8{ 0x00, 0x80 }) |ignored_bit| {
+        for (cases) |case| {
+            cartridge.write_u8(0xB003, case.value | ignored_bit);
+            for (sound_registers) |address| cartridge.write_u8(address, 0x21);
+            try expectNametables(case.nametables, &cartridge);
+            try expectPrgRomBanks(.{ 0, 1, 0, 3 }, &cartridge);
+        }
+    }
 }
 
 /// Fills every 1 KB bank of `chr` with its own index.

@@ -77,12 +77,12 @@ pub const max_instruction_length = 3;
 
 /// Stands in for a `bool` in memory that is read for every CPU instruction. Zig 0.17 truncates a loaded `bool` to
 /// `i1`, which LLVM compiles to a redundant mask on Xtensa. The 32-bit tag needs no mask, and
-/// `l32i` loads it with an immediate offset of up to 1020 bytes, which covers `Nes.oam_dma_pending`.
+/// `l32i` loads it with an immediate offset of up to 1020 bytes, which covers `Nes.batch_end_requested`.
 pub const HotFlag = enum(u32) {
     clear,
     set,
 
-    /// LLVM compiles `self != .clear` to faster Xtensa code than `self == .set` in the loop of `Nes.runCpuUntil`.
+    /// LLVM compiles `self != .clear` to faster Xtensa code than `self == .set` in the loop of `Nes.runCpuBatch`.
     pub inline fn isSet(self: HotFlag) bool {
         return self != .clear;
     }
