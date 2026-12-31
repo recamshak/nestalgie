@@ -38,7 +38,7 @@ const Sweep = struct {
     counter: u8 = 0,
 
     pub fn transferState(self: *Sweep, stream: anytype) !void {
-        try stream.values(.{ &self.enabled, &self.mode, &self.shift, &self.period, &self.counter });
+        try stream.fields(self, .{ .enabled, .mode, .shift, .period, .counter });
     }
 };
 
@@ -68,14 +68,14 @@ sequencer_step: u3 = 0,
 const Self = @This();
 
 pub fn transferState(self: *Self, stream: anytype) !void {
-    try stream.values(.{
-        &self.timer,
-        &self.period,
-        &self.envelope,
-        &self.sweep,
-        &self.length_counter,
-        &self.duty,
-        &self.sequencer_step,
+    try stream.fields(self, .{
+        .timer,
+        .period,
+        .envelope,
+        .sweep,
+        .length_counter,
+        .duty,
+        .sequencer_step,
     });
 }
 

@@ -7,7 +7,7 @@ pub const ScanlineCounter = struct {
     irq: bool = false,
 
     pub fn transferState(self: *ScanlineCounter, stream: anytype) !void {
-        try stream.values(.{ &self.value, &self.reload_value, &self.reload_requested, &self.irq_enabled, &self.irq });
+        try stream.fields(self, .{ .value, .reload_value, .reload_requested, .irq_enabled, .irq });
     }
 
     pub fn disableIrq(self: *ScanlineCounter) void {

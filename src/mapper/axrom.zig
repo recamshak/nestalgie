@@ -18,7 +18,7 @@ pub const AXROM = struct {
 
     /// Leaves out the nametable, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *AXROM, stream: anytype) !void {
-        try stream.values(.{&self.selected_bank});
+        try stream.fields(self, .{.selected_bank});
     }
 
     pub fn prgWindows(self: *const AXROM) prg_memory.PrgWindows {

@@ -19,9 +19,6 @@ const INes = @import("ines.zig");
 
 pub const CartridgeError = error{UnsupportedMapper} || INes.ParseError;
 
-/// Length of the longest mapper state, which is the one of VRC6a.
-const mapper_state_len = 18;
-
 pub const Cartridge = struct {
     mapper: Mapper,
     /// PRG-ROM and PRG-RAM as currently mapped. Only a mapper register write changes the mapping.
@@ -30,7 +27,7 @@ pub const Cartridge = struct {
     ppu_memory: PpuMemory,
 
     /// A mapper with PRG-RAM has the field `prg_ram`, and maps it at $6000 in `prgWindows`.
-    const Mapper = union(enum) {
+    pub const Mapper = union(enum) {
         nrom: NROM,
         mmc1: MMC1,
         uxrom: UXROM,
@@ -40,6 +37,9 @@ pub const Cartridge = struct {
         vrc2b: VRC2b,
         tc0690: TC0690,
         vrc6a: VRC6a,
+
+        /// Length of the longest mapper state, which is the one of VRC6a.
+        pub const encoded_len = 18;
     };
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
@@ -90,15 +90,10 @@ pub const Cartridge = struct {
 
     /// Leaves out the memories. The state of every mapper takes the same number of bytes.
     pub fn transferState(self: *Cartridge, stream: anytype) !void {
-        var mirroring = self.ppu_memory.currentMirroring();
-        try stream.values(.{&mirroring});
-        const mapper_state_end = stream.position + mapper_state_len;
-        switch (self.mapper) {
-            .nrom => {},
-            inline else => |*mapper| try mapper.transferState(stream),
-        }
-        stream.skip(mapper_state_end - stream.position);
-        if (@TypeOf(stream.*).is_decoder) self.restoreMapping(mirroring);
+        var derived = .{ .mirroring = self.ppu_memory.currentMirroring() };
+        try stream.fields(&derived, .{.mirroring});
+        try stream.fields(self, .{.mapper});
+        if (@TypeOf(stream.*).is_decoder) self.restoreMapping(derived.mirroring);
     }
 
     fn restoreMapping(self: *Cartridge, mirroring: ppu_memory.Mirroring) void {
@@ -116,9 +111,9 @@ pub const Cartridge = struct {
 
     /// Transfers `memories_len` bytes. Those of a memory that the cartridge does not have stay unused.
     pub fn transferMemories(self: *Cartridge, stream: anytype) void {
-        stream.memory(self.ppu_memory.vram);
-        if (self.ppu_memory.chrRam()) |chr_ram| stream.memory(chr_ram) else stream.skip(ppu_memory.chr_size);
-        if (self.prgRam()) |prg_ram| stream.memory(prg_ram) else stream.skip(@sizeOf(PrgRam));
+        stream.memory("vram", ppu_memory.vram_size, self.ppu_memory.vram);
+        stream.memory("chr_ram", ppu_memory.chr_size, self.ppu_memory.chrRam());
+        stream.memory("prg_ram", @sizeOf(PrgRam), self.prgRam());
     }
 
     /// Clears the memories that the cartridge has.

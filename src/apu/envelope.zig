@@ -13,7 +13,7 @@ pub const Envelope = struct {
     decay_level: u4 = 0,
 
     pub fn transferState(self: *Envelope, stream: anytype) !void {
-        try stream.values(.{ &self.control, &self.start, &self.divider, &self.decay_level });
+        try stream.fields(self, .{ .control, .start, .divider, .decay_level });
     }
 
     pub fn clock(self: *Envelope) void {

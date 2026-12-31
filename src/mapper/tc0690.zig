@@ -24,7 +24,7 @@ pub const TC0690 = struct {
 
     /// Leaves out the mirroring, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *TC0690, stream: anytype) !void {
-        try stream.values(.{ &self.prg_banks, &self.chr_2kb_banks, &self.chr_1kb_banks, &self.scanline_counter });
+        try stream.fields(self, .{ .prg_banks, .chr_2kb_banks, .chr_1kb_banks, .scanline_counter });
     }
 
     pub fn prgWindows(self: *const TC0690) PrgWindows {

@@ -29,15 +29,15 @@ sequencer_step: u5 = 0,
 const Self = @This();
 
 pub fn transferState(self: *Self, stream: anytype) !void {
-    try stream.values(.{
-        &self.timer_period,
-        &self.timer,
-        &self.linear_counter,
-        &self.linear_counter_reload_value,
-        &self.linear_counter_reload_flag,
-        &self.control_flag,
-        &self.length_counter,
-        &self.sequencer_step,
+    try stream.fields(self, .{
+        .timer_period,
+        .timer,
+        .linear_counter,
+        .linear_counter_reload_value,
+        .linear_counter_reload_flag,
+        .control_flag,
+        .length_counter,
+        .sequencer_step,
     });
 }
 

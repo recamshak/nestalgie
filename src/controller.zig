@@ -20,7 +20,7 @@ shift_register: u8 = 0,
 
 /// Leaves out `controller1`, which every frame sets.
 pub fn transferState(self: *Self, stream: anytype) !void {
-    try stream.values(.{&self.shift_register});
+    try stream.fields(self, .{.shift_register});
 }
 
 // $4016 write

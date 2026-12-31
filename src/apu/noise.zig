@@ -36,7 +36,7 @@ pub const period_table = [_]u12{ 4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 
 const Self = @This();
 
 pub fn transferState(self: *Self, stream: anytype) !void {
-    try stream.values(.{ &self.mode, &self.shift_register, &self.envelope, &self.period, &self.timer, &self.length_counter });
+    try stream.fields(self, .{ .mode, .shift_register, .envelope, .period, .timer, .length_counter });
     try stream.require(std.mem.findScalar(u12, &period_table, self.period) != null);
 }
 

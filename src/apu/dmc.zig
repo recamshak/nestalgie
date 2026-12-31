@@ -38,21 +38,21 @@ silence: bool = true,
 output: u7 = 0,
 
 pub fn transferState(self: *Self, stream: anytype) !void {
-    try stream.values(.{
-        &self.timer,
-        &self.period,
-        &self.loop,
-        &self.irq_enabled,
-        &self.interrupt,
-        &self.sample_address,
-        &self.sample_length,
-        &self.current_address,
-        &self.bytes_remaining,
-        &self.sample_buffer,
-        &self.shift_register,
-        &self.bits_remaining,
-        &self.silence,
-        &self.output,
+    try stream.fields(self, .{
+        .timer,
+        .period,
+        .loop,
+        .irq_enabled,
+        .interrupt,
+        .sample_address,
+        .sample_length,
+        .current_address,
+        .bytes_remaining,
+        .sample_buffer,
+        .shift_register,
+        .bits_remaining,
+        .silence,
+        .output,
     });
     try stream.require(std.mem.findScalar(u12, &period_table, self.period) != null);
     // A fetch from a register would run the APU from within itself.

@@ -9,7 +9,7 @@ pub const CNROM = struct {
     selected_bank: u8 = 0,
 
     pub fn transferState(self: *CNROM, stream: anytype) !void {
-        try stream.values(.{&self.selected_bank});
+        try stream.fields(self, .{.selected_bank});
     }
 
     pub fn prgWindows(self: *const CNROM) prg_memory.PrgWindows {

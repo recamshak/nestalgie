@@ -81,6 +81,8 @@ const testing = std.testing;
 const Cartridge = @import("./cartridge.zig").Cartridge;
 const MMC1 = @import("./mapper/mmc1.zig").MMC1;
 const HeadlessNes = @import("./test_harness.zig").HeadlessNes;
+const LayoutRecorder = @import("./state_stream.zig").LayoutRecorder;
+const MapperName = std.meta.Tag(Cartridge.Mapper);
 
 /// Uses every component on every frame, and changes the bank, the mirroring and the period of the scanline IRQ with the
 /// frame number.
@@ -510,178 +512,241 @@ test "no value in the state makes the emulator misbehave, even with a valid chec
     try testing.expect(rejected > 0);
 }
 
-test "a change to the layout of the state needs a new format version" {
-    testing.log_level = .err;
-    var layout: std.hash.Crc32 = .init();
-    for (TestGame.boards) |board| {
+const RecordedLayouts = struct {
+    shared_buffer: [4096]u8 = undefined,
+    mapper_buffer: [1024]u8 = undefined,
+    mapper: MapperName = undefined,
+    shared_layout: []const u8 = undefined,
+    mapper_layout: []const u8 = undefined,
+
+    fn record(self: *RecordedLayouts, board: TestGame.Board) !void {
         const game: TestGame = .init(board);
         var system: HeadlessNes = undefined;
         try system.init(game.rom());
-        for (0..FlagPattern.round_count) |round| {
-            fillWithDistinctValues(&system, .{ .round = @intCast(round) });
-            const bytes = saveOf(&system, game.rom());
-            layout.update(bytes[state_offset..]);
-        }
-    }
-    // Increase `format_version` whenever the second value changes, unless only the values of this test changed.
-    try testing.expectEqualDeep(.{ 1, 503413228 }, .{ format_version, layout.final() });
-}
-
-/// Gives every flag a different sequence of values over all rounds, so that no two flags can be swapped unnoticed.
-const FlagPattern = struct {
-    const round_count = 6;
-
-    round: u3,
-    flag_number: u8 = 0,
-
-    fn next(self: *FlagPattern) bool {
-        self.flag_number += 1;
-        std.debug.assert(self.flag_number < 1 << round_count);
-        return self.flag_number >> self.round & 1 == 1;
-    }
-
-    fn nextBit(self: *FlagPattern) u1 {
-        return @intFromBool(self.next());
+        var recorder: LayoutRecorder = .init(&self.shared_buffer, &self.mapper_buffer);
+        system.nes.recordStateLayout(&recorder);
+        self.mapper = system.nes.cartridge.mapper;
+        self.shared_layout = recorder.shared_layout.buffered();
+        self.mapper_layout = recorder.payload_layout.buffered();
     }
 };
 
-/// Gives the fields of a component different values, so that the encoded state depends on their order and size.
-fn fillWithDistinctValues(system: *HeadlessNes, flag_pattern: FlagPattern) void {
-    var flags = flag_pattern;
-    const nes = &system.nes;
-    nes.total_cpu_cycles = 0x0123_4567_89AB_CDEF;
-    nes.apu.elapsed_cycles = nes.total_cpu_cycles;
-    nes.cpu_lead_dots = 0x0123;
-    nes.controller.shift_register = 0x5A;
+fn expectLayout(owner: []const u8, expected: []const u8, actual: []const u8) !void {
+    testing.expectEqualStrings(expected, actual) catch |err| {
+        std.debug.print(
+            \\The save layout of {s} changed. Update its expected layout and increase `format_version`.
+            \\A new name for the same value needs no new format version.
+            \\
+        , .{owner});
+        return err;
+    };
+}
 
-    const cpu = &nes.cpu;
-    cpu.pc = 0xC1D2;
-    cpu.a = 0x11;
-    cpu.x = 0x22;
-    cpu.y = 0x33;
-    cpu.s = 0x44;
-    cpu.status = .unpack(@bitCast(@as(u8, 0x69)));
-    cpu.nmi = flags.nextBit();
-    cpu.interrupt_requests = .{ .apu_irq = flags.nextBit(), .mapper_irq = flags.nextBit(), .nmi = flags.nextBit() };
+test "the save layout of the state that all mappers share is the expected one" {
+    testing.log_level = .err;
+    for (TestGame.boards) |board| {
+        var layouts: RecordedLayouts = .{};
+        try layouts.record(board);
+        try expectLayout("the state that all mappers share", expected_shared_layout, layouts.shared_layout);
+    }
+}
 
-    const ppu = &nes.ppu;
-    ppu.v = @bitCast(@as(u16, 0x2345));
-    ppu.t = @bitCast(@as(u16, 0x1678));
-    ppu.x = 5;
-    ppu.w = flags.nextBit();
-    ppu.ctrl = @bitCast(@as(u8, 0xA1));
-    ppu.mask = @bitCast(@as(u8, 0x1E));
-    ppu.status = @bitCast(@as(u8, 0x40));
-    ppu.oamaddr = 0x55;
-    for (std.mem.asBytes(&ppu.oam), 0..) |*byte, index| byte.* = @intCast(index);
-    for (&ppu.palette, 0..) |*color, index| color.* = @intCast(index + 1);
-    ppu.latch = 0x66;
-    ppu.ppudata_read_latch = 0x77;
-    ppu.odd_frame = flags.next();
-
-    const apu = &nes.apu;
-    apu.sequencer_mode = .FiveSteps;
-    apu.sequence_tick = 0x7654;
-    apu.disable_interrupt = flags.next();
-    apu.frame_interrupt = flags.next();
-    for ([_]*@TypeOf(apu.pulse1){ &apu.pulse1, &apu.pulse2 }, 0..) |pulse, index| {
-        pulse.* = .{
-            .timer = .{ .countdown = 0x1234 },
-            .period = @intCast(0x0321 + index),
-            .envelope = .{ .control = @bitCast(@as(u6, 0x2B)), .start = flags.next(), .divider = 7, .decay_level = 9 },
-            .sweep = .{
-                .enabled = flags.next(),
-                .mode = if (index == 0) .ones_complement else .twos_complement,
-                .shift = 5,
-                .period = 6,
-                .counter = 8,
-            },
-            .length_counter = .{ .count = 0x21, .halted = flags.next(), .enabled = flags.next() },
-            .duty = .three_quarter,
-            .sequencer_step = 4,
+test "the save layout of every mapper is the expected one" {
+    testing.log_level = .err;
+    var mappers_without_board: std.enums.EnumSet(MapperName) = .full;
+    var all_expected = true;
+    for (TestGame.boards) |board| {
+        var layouts: RecordedLayouts = .{};
+        try layouts.record(board);
+        if (!mappers_without_board.contains(layouts.mapper)) continue;
+        mappers_without_board.remove(layouts.mapper);
+        const expected = expected_mapper_layouts.get(layouts.mapper) orelse {
+            std.debug.print("The mapper {t} has no expected save layout. It is now:\n{s}", .{ layouts.mapper, layouts.mapper_layout });
+            all_expected = false;
+            continue;
+        };
+        expectLayout(@tagName(layouts.mapper), expected, layouts.mapper_layout) catch {
+            all_expected = false;
         };
     }
-    apu.triangle = .{
-        .timer_period = 0x0456,
-        .timer = .{ .countdown = 0x0203 },
-        .linear_counter = 0x31,
-        .linear_counter_reload_value = 0x42,
-        .linear_counter_reload_flag = flags.next(),
-        .control_flag = flags.next(),
-        .length_counter = .{ .count = 0x53, .halted = flags.next(), .enabled = flags.next() },
-        .sequencer_step = 0x1D,
-    };
-    apu.noise = .{
-        .mode = flags.nextBit(),
-        .shift_register = 0x2BCD,
-        .envelope = .{ .control = @bitCast(@as(u6, 0x15)), .start = flags.next(), .divider = 3, .decay_level = 12 },
-        .period = 508,
-        .timer = .{ .countdown = 0x0405 },
-        .length_counter = .{ .count = 0x64, .halted = flags.next(), .enabled = flags.next() },
-    };
-    apu.dmc = .{
-        .timer = .{ .countdown = 0x0106 },
-        .period = 190,
-        .loop = flags.next(),
-        .irq_enabled = flags.next(),
-        .interrupt = flags.next(),
-        .sample_address = 0xC340,
-        .sample_length = 0x0751,
-        .current_address = 0xD467,
-        .bytes_remaining = 0x0258,
-        .sample_buffer = 0x9A,
-        .shift_register = 0xBC,
-        .bits_remaining = 5,
-        .silence = flags.next(),
-        .output = 0x4D,
-    };
-
-    nes.cartridge.ppu_memory.setMirroring(.second_nametable_only);
-    switch (nes.cartridge.mapper) {
-        .nrom => {},
-        .mmc1 => |*mmc1| {
-            mmc1.shift_register = 0x0D;
-            mmc1.prg_mode = .switchable_c000;
-            mmc1.chr_mode = .switchable_4kb;
-            mmc1.chr_banks = .{ 0x1A, 0x1B };
-            mmc1.prg_bank = 0xC;
-        },
-        .mmc3 => |*mmc3| {
-            mmc3.bank_select = @bitCast(@as(u8, 0xC5));
-            mmc3.bank_registers = .{ 10, 11, 12, 13, 14, 15, 16, 17 };
-            mmc3.scanline_counter = .{ .value = 18, .reload_value = 19, .reload_requested = flags.next(), .irq_enabled = flags.next(), .irq = flags.next() };
-        },
-        .vrc2b => |*vrc2b| {
-            vrc2b.prg_banks = .{ 0x15, 0x16 };
-            vrc2b.chr_banks = .{ 20, 21, 22, 23, 24, 25, 26, 27 };
-        },
-        .tc0690 => |*tc0690| {
-            tc0690.prg_banks = .{ 0x25, 0x26 };
-            tc0690.chr_2kb_banks = .{ 30, 31 };
-            tc0690.chr_1kb_banks = .{ 32, 33, 34, 35 };
-            tc0690.scanline_counter = .{ .value = 36, .reload_value = 37, .reload_requested = flags.next(), .irq_enabled = flags.next(), .irq = flags.next() };
-        },
-        .vrc6a => |*vrc6a| {
-            vrc6a.prg_16kb_bank = 0xD;
-            vrc6a.prg_8kb_bank = 0x1C;
-            vrc6a.chr_banks = .{ 40, 41, 42, 43, 44, 45, 46, 47 };
-            vrc6a.irq_counter = .{
-                .reload_value = 48,
-                .counter = 49,
-                .prescaler_dots = 0x0132,
-                .enabled = flags.next(),
-                .enabled_after_acknowledge = flags.next(),
-                .cycle_mode = flags.next(),
-                .irq = flags.next(),
-            };
-        },
-        inline else => |*mapper| mapper.selected_bank = 13,
+    var remaining = mappers_without_board.iterator();
+    while (remaining.next()) |mapper| {
+        std.debug.print("The mapper {t} has no board in `TestGame.boards`, which its save layout is recorded from.\n", .{mapper});
+        all_expected = false;
     }
-    @memset(&nes.internal_ram, 1);
-    @memset(&system.cartridge_memory.vram, 2);
-    @memset(&system.cartridge_memory.chr_ram, 3);
-    @memset(&system.cartridge_memory.prg_ram, 4);
+    try testing.expect(all_expected);
 }
+
+/// In the format of `LayoutRecorder`.
+const expected_shared_layout =
+    \\total_cpu_cycles 8
+    \\cpu_lead_dots 4
+    \\cpu.pc 2
+    \\cpu.a 1
+    \\cpu.x 1
+    \\cpu.y 1
+    \\cpu.s 1
+    \\cpu.status.flags 1
+    \\cpu.nmi 1
+    \\cpu.interrupt_requests.apu_irq 1
+    \\cpu.interrupt_requests.mapper_irq 1
+    \\cpu.interrupt_requests.nmi 1
+    \\ppu.v 2
+    \\ppu.t 2
+    \\ppu.x 1
+    \\ppu.w 1
+    \\ppu.ctrl 1
+    \\ppu.mask 1
+    \\ppu.status 1
+    \\ppu.oamaddr 1
+    \\ppu.oam 64 x 4
+    \\ppu.palette 32 x 1
+    \\ppu.latch 1
+    \\ppu.ppudata_read_latch 1
+    \\ppu.odd_frame 1
+    \\apu.sequencer_mode 1 FourSteps=0 FiveSteps=1
+    \\apu.sequence_tick 2
+    \\apu.disable_interrupt 1
+    \\apu.frame_interrupt 1
+    \\apu.pulse1.timer.countdown 4
+    \\apu.pulse1.period 2
+    \\apu.pulse1.envelope.control 1
+    \\apu.pulse1.envelope.start 1
+    \\apu.pulse1.envelope.divider 1
+    \\apu.pulse1.envelope.decay_level 1
+    \\apu.pulse1.sweep.enabled 1
+    \\apu.pulse1.sweep.mode 1 increase=0 ones_complement=1 twos_complement=2
+    \\apu.pulse1.sweep.shift 1
+    \\apu.pulse1.sweep.period 1
+    \\apu.pulse1.sweep.counter 1
+    \\apu.pulse1.length_counter.count 1
+    \\apu.pulse1.length_counter.halted 1
+    \\apu.pulse1.length_counter.enabled 1
+    \\apu.pulse1.duty 1 one_eighth=0 one_quarter=1 one_half=2 three_quarter=3
+    \\apu.pulse1.sequencer_step 1
+    \\apu.pulse2.timer.countdown 4
+    \\apu.pulse2.period 2
+    \\apu.pulse2.envelope.control 1
+    \\apu.pulse2.envelope.start 1
+    \\apu.pulse2.envelope.divider 1
+    \\apu.pulse2.envelope.decay_level 1
+    \\apu.pulse2.sweep.enabled 1
+    \\apu.pulse2.sweep.mode 1 increase=0 ones_complement=1 twos_complement=2
+    \\apu.pulse2.sweep.shift 1
+    \\apu.pulse2.sweep.period 1
+    \\apu.pulse2.sweep.counter 1
+    \\apu.pulse2.length_counter.count 1
+    \\apu.pulse2.length_counter.halted 1
+    \\apu.pulse2.length_counter.enabled 1
+    \\apu.pulse2.duty 1 one_eighth=0 one_quarter=1 one_half=2 three_quarter=3
+    \\apu.pulse2.sequencer_step 1
+    \\apu.triangle.timer_period 2
+    \\apu.triangle.timer.countdown 4
+    \\apu.triangle.linear_counter 1
+    \\apu.triangle.linear_counter_reload_value 1
+    \\apu.triangle.linear_counter_reload_flag 1
+    \\apu.triangle.control_flag 1
+    \\apu.triangle.length_counter.count 1
+    \\apu.triangle.length_counter.halted 1
+    \\apu.triangle.length_counter.enabled 1
+    \\apu.triangle.sequencer_step 1
+    \\apu.noise.mode 1
+    \\apu.noise.shift_register 2
+    \\apu.noise.envelope.control 1
+    \\apu.noise.envelope.start 1
+    \\apu.noise.envelope.divider 1
+    \\apu.noise.envelope.decay_level 1
+    \\apu.noise.period 2
+    \\apu.noise.timer.countdown 4
+    \\apu.noise.length_counter.count 1
+    \\apu.noise.length_counter.halted 1
+    \\apu.noise.length_counter.enabled 1
+    \\apu.dmc.timer.countdown 4
+    \\apu.dmc.period 2
+    \\apu.dmc.loop 1
+    \\apu.dmc.irq_enabled 1
+    \\apu.dmc.interrupt 1
+    \\apu.dmc.sample_address 2
+    \\apu.dmc.sample_length 2
+    \\apu.dmc.current_address 2
+    \\apu.dmc.bytes_remaining 2
+    \\apu.dmc.sample_buffer 1 + 1
+    \\apu.dmc.shift_register 1
+    \\apu.dmc.bits_remaining 1
+    \\apu.dmc.silence 1
+    \\apu.dmc.output 1
+    \\controller.shift_register 1
+    \\cartridge.mirroring 1 horizontal=0 vertical=1 first_nametable_only=2 second_nametable_only=3
+    \\cartridge.mapper 18
+    \\internal_ram 2048
+    \\vram 2048
+    \\chr_ram 8192
+    \\prg_ram 8192
+    \\
+;
+
+const expected_mapper_layouts: std.enums.EnumMap(MapperName, []const u8) = .init(.{
+    .nrom = "",
+    .mmc1 =
+    \\shift_register 1
+    \\prg_mode 1 switchable_32kb=0 switchable_32kb_alias=1 switchable_c000=2 switchable_8000=3
+    \\chr_mode 1 switchable_8kb=0 switchable_4kb=1
+    \\chr_banks 2 x 1
+    \\prg_bank 1
+    \\
+    ,
+    .uxrom =
+    \\selected_bank 1
+    \\
+    ,
+    .cnrom =
+    \\selected_bank 1
+    \\
+    ,
+    .mmc3 =
+    \\bank_select 1
+    \\bank_registers 8 x 1
+    \\scanline_counter.value 1
+    \\scanline_counter.reload_value 1
+    \\scanline_counter.reload_requested 1
+    \\scanline_counter.irq_enabled 1
+    \\scanline_counter.irq 1
+    \\
+    ,
+    .axrom =
+    \\selected_bank 1
+    \\
+    ,
+    .vrc2b =
+    \\prg_banks 2 x 1
+    \\chr_banks 8 x 1
+    \\
+    ,
+    .tc0690 =
+    \\prg_banks 2 x 1
+    \\chr_2kb_banks 2 x 1
+    \\chr_1kb_banks 4 x 1
+    \\scanline_counter.value 1
+    \\scanline_counter.reload_value 1
+    \\scanline_counter.reload_requested 1
+    \\scanline_counter.irq_enabled 1
+    \\scanline_counter.irq 1
+    \\
+    ,
+    .vrc6a =
+    \\prg_16kb_bank 1
+    \\prg_8kb_bank 1
+    \\chr_banks 8 x 1
+    \\irq_counter.reload_value 1
+    \\irq_counter.counter 1
+    \\irq_counter.prescaler_dots 2
+    \\irq_counter.enabled 1
+    \\irq_counter.enabled_after_acknowledge 1
+    \\irq_counter.cycle_mode 1
+    \\irq_counter.irq 1
+    \\
+    ,
+});
 
 test "the screenshot of a save with another format version can be read" {
     // The place of the screenshot after 8 bytes of identification and 4 bytes of version never changes.

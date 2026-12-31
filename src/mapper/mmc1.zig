@@ -47,7 +47,7 @@ pub const MMC1 = struct {
 
     /// Leaves out the mirroring, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *MMC1, stream: anytype) !void {
-        try stream.values(.{ &self.shift_register, &self.prg_mode, &self.chr_mode, &self.chr_banks, &self.prg_bank });
+        try stream.fields(self, .{ .shift_register, .prg_mode, .chr_mode, .chr_banks, .prg_bank });
         // Without a set bit, the fifth write would not be recognized.
         try stream.require(self.shift_register != 0);
     }

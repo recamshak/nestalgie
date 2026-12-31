@@ -24,14 +24,14 @@ pub const VrcIrq = struct {
     irq: bool = false,
 
     pub fn transferState(self: *VrcIrq, stream: anytype) !void {
-        try stream.values(.{
-            &self.reload_value,
-            &self.counter,
-            &self.prescaler_dots,
-            &self.enabled,
-            &self.enabled_after_acknowledge,
-            &self.cycle_mode,
-            &self.irq,
+        try stream.fields(self, .{
+            .reload_value,
+            .counter,
+            .prescaler_dots,
+            .enabled,
+            .enabled_after_acknowledge,
+            .cycle_mode,
+            .irq,
         });
         try stream.require(self.prescaler_dots < dots_per_scanline);
     }

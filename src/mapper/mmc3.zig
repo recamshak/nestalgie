@@ -24,7 +24,7 @@ pub const MMC3 = struct {
     scanline_counter: ScanlineCounter = .{},
 
     pub fn transferState(self: *MMC3, stream: anytype) !void {
-        try stream.values(.{ &self.bank_select, &self.bank_registers, &self.scanline_counter });
+        try stream.fields(self, .{ .bank_select, .bank_registers, .scanline_counter });
     }
 
     pub fn prgWindows(self: *const MMC3) PrgWindows {

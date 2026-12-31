@@ -178,20 +178,20 @@ pub fn PPU(
 
         /// Valid between two frames only. It leaves out the position in the frame and the data of the current scanline.
         pub fn transferState(self: *Self, stream: anytype) !void {
-            try stream.values(.{
-                &self.v,
-                &self.t,
-                &self.x,
-                &self.w,
-                &self.ctrl,
-                &self.mask,
-                &self.status,
-                &self.oamaddr,
-                &self.oam,
-                &self.palette,
-                &self.latch,
-                &self.ppudata_read_latch,
-                &self.odd_frame,
+            try stream.fields(self, .{
+                .v,
+                .t,
+                .x,
+                .w,
+                .ctrl,
+                .mask,
+                .status,
+                .oamaddr,
+                .oam,
+                .palette,
+                .latch,
+                .ppudata_read_latch,
+                .odd_frame,
             });
         }
 

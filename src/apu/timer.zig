@@ -7,7 +7,7 @@ pub const Timer = struct {
     countdown: u32 = 1,
 
     pub fn transferState(self: *Timer, stream: anytype) !void {
-        try stream.values(.{&self.countdown});
+        try stream.fields(self, .{.countdown});
         try stream.require(self.countdown > 0);
     }
 

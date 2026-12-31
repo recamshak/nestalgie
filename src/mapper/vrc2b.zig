@@ -17,7 +17,7 @@ pub const VRC2b = struct {
 
     /// Leaves out the mirroring, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *VRC2b, stream: anytype) !void {
-        try stream.values(.{ &self.prg_banks, &self.chr_banks });
+        try stream.fields(self, .{ .prg_banks, .chr_banks });
     }
 
     pub fn prgWindows(self: *const VRC2b) PrgWindows {

@@ -196,16 +196,16 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
 
         /// Leaves out the resampling state, which depends on the sample rate. A decoded APU needs `restartResampling`.
         pub fn transferState(self: *Self, stream: anytype) !void {
-            try stream.values(.{
-                &self.sequencer_mode,
-                &self.sequence_tick,
-                &self.disable_interrupt,
-                &self.frame_interrupt,
-                &self.pulse1,
-                &self.pulse2,
-                &self.triangle,
-                &self.noise,
-                &self.dmc,
+            try stream.fields(self, .{
+                .sequencer_mode,
+                .sequence_tick,
+                .disable_interrupt,
+                .frame_interrupt,
+                .pulse1,
+                .pulse2,
+                .triangle,
+                .noise,
+                .dmc,
             });
             const steps = sequencerSteps(self.sequencer_mode);
             try stream.require(self.sequence_tick < steps[steps.len - 1].tick);

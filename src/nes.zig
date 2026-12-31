@@ -243,16 +243,21 @@ pub fn Nes(comptime Frontend: type) type {
             self.transferMemories(&decoder);
         }
 
+        pub fn recordStateLayout(self: *Self, recorder: *state_stream.LayoutRecorder) void {
+            transferRegisters(self, recorder) catch |err| switch (err) {};
+            self.transferMemories(recorder);
+        }
+
         /// `registers` points to a `Registers` or to a `Self`.
         fn transferRegisters(registers: anytype, stream: anytype) !void {
-            try stream.values(.{
-                &registers.total_cpu_cycles,
-                &registers.cpu_lead_dots,
-                &registers.cpu,
-                &registers.ppu,
-                &registers.apu,
-                &registers.controller,
-                &registers.cartridge,
+            try stream.fields(registers, .{
+                .total_cpu_cycles,
+                .cpu_lead_dots,
+                .cpu,
+                .ppu,
+                .apu,
+                .controller,
+                .cartridge,
             });
             // The upper half of the range leaves room to count on without an overflow.
             try stream.require(registers.total_cpu_cycles <= std.math.maxInt(u64) / 2);
@@ -260,7 +265,7 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         fn transferMemories(self: *Self, stream: anytype) void {
-            stream.memory(&self.internal_ram);
+            stream.memory("internal_ram", internal_ram_len, &self.internal_ram);
             self.cartridge.transferMemories(stream);
         }
 

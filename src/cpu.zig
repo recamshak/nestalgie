@@ -47,6 +47,12 @@ pub const Status = struct {
         return self;
     }
 
+    pub fn transferState(self: *Status, stream: anytype) !void {
+        var packed_copy = .{ .flags = self.pack() };
+        try stream.fields(&packed_copy, .{.flags});
+        self.* = .unpack(packed_copy.flags);
+    }
+
     inline fn isSet(self: *const Status, comptime flag: Flag) bool {
         return switch (flag) {
             .zero => self.zero_source == 0,
@@ -96,6 +102,10 @@ const InterruptRequests = packed struct(u32) {
     /// Set by a rising edge of the NMI line and held until the CPU enters the NMI handler.
     nmi: u1 = 0,
     _pad: u29 = 0,
+
+    pub fn transferState(self: *InterruptRequests, stream: anytype) !void {
+        try stream.fields(self, .{ .apu_irq, .mapper_irq, .nmi });
+    }
 
     inline fn any(self: InterruptRequests) bool {
         return @as(u32, @bitCast(self)) != 0;
@@ -188,14 +198,7 @@ pub fn Nes6502(comptime Bus: type) type {
 
         /// Leaves out `jumps_to_itself`, which the next iteration of the loop sets again.
         pub fn transferState(self: *Self, stream: anytype) !void {
-            var flags = self.status.pack();
-            const requests = &self.interrupt_requests;
-            var apu_irq = requests.apu_irq;
-            var mapper_irq = requests.mapper_irq;
-            var nmi_requested = requests.nmi;
-            try stream.values(.{ &self.pc, &self.a, &self.x, &self.y, &self.s, &flags, &self.nmi, &apu_irq, &mapper_irq, &nmi_requested });
-            self.status = .unpack(flags);
-            requests.* = .{ .apu_irq = apu_irq, .mapper_irq = mapper_irq, .nmi = nmi_requested };
+            try stream.fields(self, .{ .pc, .a, .x, .y, .s, .status, .nmi, .interrupt_requests });
         }
 
         pub fn set_nmi(self: *Self, value: u1) void {
