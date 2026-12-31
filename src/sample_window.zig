@@ -9,6 +9,8 @@ pub const ChannelLevels = struct {
     triangle: u32 = 0,
     noise: u32 = 0,
     dmc: u32 = 0,
+    /// Sum of the sound channels of the cartridge, up to `max_cartridge_level`. See `cartridge_level_weight`.
+    cartridge: u32 = 0,
 
     /// Index into `pulse_table`.
     fn pulseIndex(self: ChannelLevels) u32 {
@@ -40,6 +42,11 @@ fn mixerTable(comptime len: usize, comptime numerator: f64, comptime divisor: f6
 const pulse_table = mixerTable(31, 95.52, 8128.0);
 const tnd_table = mixerTable(203, 163.67, 24329.0);
 
+/// The levels of the cartridge are mixed linearly. At level 15, they are as loud as a console pulse at volume 15.
+const cartridge_level_weight = pulse_table[15] / 15;
+/// Two VRC6 pulses at 15 and the sawtooth at 31.
+const max_cartridge_level = 15 + 15 + 31;
+
 const mixer_index_fraction_bits = 8;
 /// Longest sample window for which `interpolate` stays within `u32`.
 const max_window_cycles = std.math.maxInt(u32) / (tnd_table.len << mixer_index_fraction_bits);
@@ -53,8 +60,15 @@ fn interpolate(table: []const i32, index_sum: u32, window_cycles: u32) i32 {
     return table[whole] + ((table[whole + 1] - table[whole]) * fraction >> mixer_index_fraction_bits);
 }
 
-fn mix(pulse_index_sum: u32, tnd_index_sum: u32, window_cycles: u32) i32 {
-    return interpolate(&pulse_table, pulse_index_sum, window_cycles) + interpolate(&tnd_table, tnd_index_sum, window_cycles);
+comptime {
+    std.debug.assert(max_cartridge_level * cartridge_level_weight * max_window_cycles <= std.math.maxInt(u32));
+}
+
+fn mix(pulse_index_sum: u32, tnd_index_sum: u32, cartridge_level_sum: u32, window_cycles: u32) i32 {
+    const console = interpolate(&pulse_table, pulse_index_sum, window_cycles) + interpolate(&tnd_table, tnd_index_sum, window_cycles);
+    // Saves the division for the games without sound channels in the cartridge.
+    if (cartridge_level_sum == 0) return console;
+    return console + @as(i32, @intCast(cartridge_level_sum * cartridge_level_weight / window_cycles));
 }
 
 /// Integer one-pole high-pass filter that removes the mixer's DC offset.
@@ -86,9 +100,10 @@ pub fn SampleWindow(comptime Frontend: type) type {
         window_cycles: u32,
         /// `sample_rate × elapsed cycles - cpu_clock_hz × written samples` at the start of the window.
         phase: u32 = 0,
-        /// Sums over the current window of the `pulse_table` index and the `tnd_table` index.
+        /// Sums over the current window of the `pulse_table` index, the `tnd_table` index and the level of the cartridge.
         pulse_index_sum: u32 = 0,
         tnd_index_sum: u32 = 0,
+        cartridge_level_sum: u32 = 0,
         dc_blocker: DcBlocker,
 
         /// Starts the first window at CPU cycle `cycle`. The filter starts from `levels`, so that channels that keep them
@@ -102,7 +117,7 @@ pub fn SampleWindow(comptime Frontend: type) type {
                 .sample_rate = audio.sample_rate,
                 .end_cycle = cycle + first_window_cycles,
                 .window_cycles = first_window_cycles,
-                .dc_blocker = .{ .previous_input = mix(levels.pulseIndex(), levels.tndIndex(), 1) },
+                .dc_blocker = .{ .previous_input = mix(levels.pulseIndex(), levels.tndIndex(), levels.cartridge, 1) },
             };
         }
 
@@ -112,13 +127,16 @@ pub fn SampleWindow(comptime Frontend: type) type {
             std.debug.assert(cycle <= self.end_cycle);
             self.pulse_index_sum += level_sums.pulseIndex();
             self.tnd_index_sum += level_sums.tndIndex();
+            // Saves a load and a store for the games without sound channels in the cartridge.
+            if (level_sums.cartridge != 0) self.cartridge_level_sum += level_sums.cartridge;
             if (cycle == self.end_cycle) self.writeSample();
         }
 
         fn writeSample(self: *Self) void {
-            const sample = mix(self.pulse_index_sum, self.tnd_index_sum, self.window_cycles);
+            const sample = mix(self.pulse_index_sum, self.tnd_index_sum, self.cartridge_level_sum, self.window_cycles);
             self.pulse_index_sum = 0;
             self.tnd_index_sum = 0;
+            self.cartridge_level_sum = 0;
             self.audio.write(self.dc_blocker.filter(sample));
 
             // A sample is due at the first cycle where `sample_rate × cycles` reaches `cpu_clock_hz × samples`.
@@ -212,6 +230,32 @@ test "each channel has its own weight in the mix" {
     try testing.expectEqual(5887, try sampleWithLevelsAfter(0, .{ .dmc = 30 }));
 }
 
+test "the level of the cartridge is mixed linearly, and as loud as a console pulse at level 15" {
+    try testing.expectEqual(4875, try sampleWithLevelsAfter(0, .{ .cartridge = 15 }));
+    try testing.expectEqual(2 * 4875, try sampleWithLevelsAfter(0, .{ .cartridge = 30 }));
+    const console: ChannelLevels = .{ .pulse1 = 15, .triangle = 10 };
+    var with_cartridge = console;
+    with_cartridge.cartridge = 15;
+    try testing.expectEqual(try sampleWithLevelsAfter(0, console) + 4875, try sampleWithLevelsAfter(0, with_cartridge));
+    // The average level is 30 × 20 / 41.
+    try testing.expectEqual(30 * 20 * 325 / 41, try sampleWithLevelsAfter(21, .{ .cartridge = 30 }));
+}
+
+test "the loudest possible mix is clipped and does not wrap around" {
+    const loudest: ChannelLevels = .{ .pulse1 = 15, .pulse2 = 15, .triangle = 15, .noise = 15, .dmc = 127, .cartridge = max_cartridge_level };
+    var frontend: TestFrontend = .{};
+    var audio: AudioOutput(TestFrontend) = .init(&frontend, 44_100, &frontend.storage);
+    var channels: TestChannels = .start(&audio, 0, .{});
+    for (0..20) |square_wave_half| {
+        const is_high = square_wave_half % 2 == 0;
+        channels.levels = if (is_high) loudest else .{};
+        channels.run(channels.window.end_cycle - channels.cycle);
+        const samples = audio.pendingSamples();
+        const sample = samples[samples.len - 1];
+        if (is_high) try testing.expectEqual(std.math.maxInt(i16), sample) else try testing.expect(sample <= 0);
+    }
+}
+
 test "a level that changes in the middle of a window counts for the cycles that it lasts" {
     for (0..window_cycles_at_44100_hz + 1) |silent_cycles| {
         const cycles_at_level: u32 = @intCast(window_cycles_at_44100_hz - silent_cycles);
@@ -228,7 +272,7 @@ test "a level that changes in the middle of a window counts for the cycles that 
 test "channels that keep the levels they start with give samples of exactly 0" {
     var frontend: TestFrontend = .{};
     var audio: AudioOutput(TestFrontend) = .init(&frontend, 44_100, &frontend.storage);
-    var channels: TestChannels = .start(&audio, 0, .{ .pulse1 = 15, .pulse2 = 4, .triangle = 15, .noise = 7, .dmc = 100 });
+    var channels: TestChannels = .start(&audio, 0, .{ .pulse1 = 15, .pulse2 = 4, .triangle = 15, .noise = 7, .dmc = 100, .cartridge = 40 });
     channels.run(10_000);
     try testing.expect(audio.pendingSamples().len > 0);
     try testing.expect(std.mem.allEqual(i16, audio.pendingSamples(), 0));

@@ -6,9 +6,9 @@ const PrgRam = prg_memory.PrgRam;
 const PrgWindows = prg_memory.PrgWindows;
 const prgRomWindow = prg_memory.prgRomWindow;
 const VrcIrq = @import("vrc_irq.zig").VrcIrq;
+const Vrc6Audio = @import("vrc6_audio.zig").Vrc6Audio;
 const log = std.log.scoped(.vrc6);
 
-/// The sound channels are not emulated.
 pub const VRC6a = struct {
     prg_rom: []const u8,
     /// The write protection in bit 7 of $B003 is not emulated.
@@ -20,10 +20,11 @@ pub const VRC6a = struct {
     /// 1 KB banks.
     chr_banks: [8]u8 = .{ 0, 1, 2, 3, 4, 5, 6, 7 },
     irq_counter: VrcIrq = .{},
+    audio: Vrc6Audio = .{},
 
     /// Leaves out the mirroring, because `PpuMemory.currentMirroring` holds it.
     pub fn transferState(self: *VRC6a, stream: anytype) !void {
-        try stream.fields(self, .{ .prg_16kb_bank, .prg_8kb_bank, .chr_banks, .irq_counter });
+        try stream.fields(self, .{ .prg_16kb_bank, .prg_8kb_bank, .chr_banks, .irq_counter, .audio });
     }
 
     pub fn prgWindows(self: *const VRC6a) PrgWindows {
@@ -44,6 +45,7 @@ pub const VRC6a = struct {
                 self.prg_16kb_bank = @truncate(value);
                 prg_windows.* = self.prgWindows();
             },
+            0x9000...0x9003, 0xA000...0xA002, 0xB000...0xB002 => self.audio.writeRegister(register, value),
             0xB003 => writeBankingMode(value, ppu_memory),
             0xC000...0xC003 => {
                 self.prg_8kb_bank = @truncate(value);

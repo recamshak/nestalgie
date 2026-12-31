@@ -174,6 +174,29 @@ pub const Cartridge = struct {
         };
     }
 
+    pub fn hasAudio(self: *const Cartridge) bool {
+        return switch (self.mapper) {
+            .vrc6a => true,
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b, .tc0690 => false,
+        };
+    }
+
+    /// Runs the sound channels of the cartridge and returns the sum of `audioLevel` over `cycles` CPU cycles.
+    pub fn advanceAudio(self: *Cartridge, cycles: u32) u32 {
+        return switch (self.mapper) {
+            .vrc6a => |*vrc6a| vrc6a.audio.advance(cycles),
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b, .tc0690 => 0,
+        };
+    }
+
+    /// Level of `ChannelLevels.cartridge`.
+    pub fn audioLevel(self: *const Cartridge) u32 {
+        return switch (self.mapper) {
+            .vrc6a => |*vrc6a| vrc6a.audio.level(),
+            .nrom, .mmc1, .uxrom, .cnrom, .axrom, .mmc3, .vrc2b, .tc0690 => 0,
+        };
+    }
+
     /// `rom` is an iNES image. It must outlive the `Cartridge`. The contents of `memory` do not change, because they can
     /// still belong to a running game.
     pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
@@ -585,7 +608,7 @@ test "VRC6a switches eight 1 KB CHR banks" {
     try expectChrBanks(.{ 101, 102, 103, 104, 105, 106, 107, 3 }, &cartridge);
 }
 
-test "$B003 selects the nametable mirroring of VRC6a, and the sound registers have no effect" {
+test "$B003 selects the nametable mirroring of VRC6a, and the sound registers do not change the mapping" {
     var memory: Cartridge.Memory = .{};
     numberNametables(&memory);
     const rom = buildRomWithNumberedBanks(24, 2);

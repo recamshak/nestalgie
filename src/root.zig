@@ -30,6 +30,7 @@ test {
     _ = @import("./audio_output.zig");
     _ = @import("./sample_window.zig");
     _ = @import("./mapper/mmc3.zig");
+    _ = @import("./mapper/vrc6_audio.zig");
     _ = @import("./apu/length_counter.zig");
     _ = @import("./apu/pulse.zig");
     _ = @import("./apu/triangle.zig");

@@ -124,7 +124,8 @@ pub fn Nes(comptime Frontend: type) type {
                 0x4016 => self.controller.latch(),
                 0x6000...0x7FFF => self.cartridge.writePrgRam(address, value),
                 0x8000...0xFFFF => {
-                    // The DMC fetches the samples that are already due from the banks mapped before the write.
+                    // The DMC fetches the samples that are already due from the banks mapped before the write, and the sound
+                    // channels of the cartridge run up to the write.
                     self.apu.catchUp(self.currentCycle());
                     self.runMapperUntil(self.batch_cycles + absolute_store_cycles);
                     self.cartridge.write_u8(address, value);
@@ -787,6 +788,69 @@ test "the DMC fetches samples that are already due from the bank mapped before a
     nes.write_u8(0x8000, 0x40);
 
     try std.testing.expectEqual(4 * 8 * 2, nes.apu.dmc.output);
+}
+
+/// Keeps both VRC6 pulses at volume 15.
+fn startVrc6Tone(nes: anytype) void {
+    for ([_]u16{ 0x9000, 0xA000 }) |control_register| {
+        nes.write_u8(control_register, 0x8F);
+        nes.write_u8(control_register + 2, 0x80);
+    }
+}
+
+test "a write to a VRC6 sound register takes effect at its CPU cycle" {
+    const rom = buildRom(24, 1, &.{});
+    // The default 44.1 kHz sample rate ends the first two sample windows at the cycles 41 and 82.
+    const first_window_end = 41;
+    const window_cycles = 41;
+    var full_sample: i32 = undefined;
+    for (0..window_cycles + 1) |silent_cycles| {
+        var system: HeadlessNes = undefined;
+        try system.init(&rom);
+        system.nes.total_cpu_cycles = first_window_end + silent_cycles;
+        startVrc6Tone(&system.nes);
+        system.nes.apu.catchUp(first_window_end + window_cycles);
+
+        const samples = system.audio.pendingSamples();
+        try std.testing.expectEqual(2, samples.len);
+        try std.testing.expectEqual(0, samples[0]);
+        if (silent_cycles == 0) full_sample = samples[1];
+        const cycles_at_level: i32 = @intCast(window_cycles - silent_cycles);
+        try std.testing.expectEqual(@divTrunc(full_sample * cycles_at_level, window_cycles), samples[1]);
+    }
+    try std.testing.expect(full_sample > 0);
+}
+
+test "a sample window that starts while VRC6 channels hold their level gives samples of exactly 0" {
+    const rom = buildRom(24, 1, &.{ 0x4C, 0x00, 0xC1 }); // JMP *
+    var system: HeadlessNes = undefined;
+    try system.init(&rom);
+    startVrc6Tone(&system.nes);
+    system.nes.apu.startSampleWindow(&system.audio, 0);
+    system.nes.run_one_frame(.draw, .{});
+
+    try std.testing.expect(system.frontend.handed_over_samples.count > 0);
+    try std.testing.expectEqual(0, system.frontend.handed_over_samples.min);
+    try std.testing.expectEqual(0, system.frontend.handed_over_samples.max);
+}
+
+test "loading a game with another mapper leaves no VRC6 sound" {
+    const vrc6a_rom = buildRom(24, 1, &.{ 0x4C, 0x00, 0xC1 }); // JMP *
+    const nrom_rom = buildRom(0, 1, &.{ 0x4C, 0x00, 0xC1 }); // JMP *
+    var system: HeadlessNes = undefined;
+    try system.init(&vrc6a_rom);
+    startVrc6Tone(&system.nes);
+    system.nes.run_one_frame(.draw, .{});
+    try std.testing.expect(system.frontend.handed_over_samples.max > 0);
+
+    system.frontend.handed_over_samples = .{};
+    system.audio.fill = 0;
+    system.nes.init(&system.frontend, try Cartridge.load(&nrom_rom, &system.cartridge_memory), &system.audio);
+    for (0..2) |_| system.nes.run_one_frame(.draw, .{});
+
+    try std.testing.expect(system.frontend.handed_over_samples.count > 0);
+    try std.testing.expectEqual(0, system.frontend.handed_over_samples.min);
+    try std.testing.expectEqual(0, system.frontend.handed_over_samples.max);
 }
 
 test "16 KB NROM mirrors its bank, and $6000-$7FFF reads the last 8 KB" {

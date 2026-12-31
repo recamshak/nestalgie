@@ -229,9 +229,14 @@ const TestGame = struct {
         0xA5, 0x00, 0x8D, 0x00, 0x80, // LDA $00; STA $8000
         0x8D, 0x00, 0xD0, 0x8D, 0x03, 0xE0, // STA $D000; STA $E003
         0x8D, 0x00, 0xF0, // STA $F000
+        0x8D, 0x00, 0x90, 0x8D, 0x01, 0x90, // STA $9000; STA $9001
+        0x8D, 0x00, 0xB0, 0x8D, 0x01, 0xB0, // STA $B000; STA $B001
+        0xA0, 0x82, 0x8C, 0x02, 0x90, 0x8C, 0x02, 0xA0, 0x8C, 0x02, 0xB0, // LDY #$82; STY $9002; STY $A002; STY $B002
         0x4A, 0x8D, 0x00, 0xC0, // LSR; STA $C000
-        // Bit 4 of the frame number selects scanline or cycle mode.
-        0x4A, 0x29, 0x04, 0x09, 0x03, 0x8D, 0x01, 0xF0, // LSR; AND #4; ORA #3; STA $F001
+        0x8D, 0x00, 0xA0, 0x8D, 0x01, 0xA0, // STA $A000; STA $A001
+        // Bit 4 of the frame number selects scanline or cycle mode, and divides the periods of the sound channels.
+        0x4A, 0x29, 0x04, 0x8D, 0x03, 0x90, // LSR; AND #4; STA $9003
+        0x09, 0x03, 0x8D, 0x01, 0xF0, // ORA #3; STA $F001
     } ++ prg_ram_routine;
     const prg_ram_routine = [_]u8{
         0xA6, 0x00, 0xA5, 0x11, 0x9D, 0x00, 0x60, // LDX $00; LDA $11; STA $6000,X
@@ -420,9 +425,14 @@ test "the test game covers the state that is hard to restore" {
     try testing.expect(vrc6a.prg_16kb_bank != 0 and vrc6a.prg_8kb_bank != 0);
     try testing.expect(vrc6a.chr_banks[0] > 7 and vrc6a.chr_banks[7] > 7);
     try testing.expect(irq_counter.enabled and !irq_counter.cycle_mode and irq_counter.prescaler_dots > 0);
+    const audio = &vrc6a.audio;
+    try testing.expect(audio.pulse1.level() > 0 and audio.pulse1.step > 0);
+    try testing.expect(audio.pulse2.divider.enabled and audio.pulse2.control.volume > 0 and audio.pulse2.step > 0);
+    try testing.expect(audio.sawtooth.level() > 0);
     try testing.expect(nes.internal_ram[1] > 0);
     try testing.expect(!std.mem.allEqual(u8, &system.cartridge_memory.prg_ram, 0));
     runFrames(&system, 73);
+    try testing.expect(audio.frequency_control.divide_periods_by_256);
     try testing.expect(irq_counter.enabled and irq_counter.cycle_mode and irq_counter.counter > irq_counter.reload_value);
 }
 
@@ -764,6 +774,23 @@ const expected_mapper_layouts: std.enums.EnumMap(MapperName, []const u8) = .init
     \\irq_counter.enabled_after_acknowledge 1
     \\irq_counter.cycle_mode 1
     \\irq_counter.irq 1
+    \\audio.frequency_control 1
+    \\audio.pulse1.control 1
+    \\audio.pulse1.divider.period 2
+    \\audio.pulse1.divider.enabled 1
+    \\audio.pulse1.divider.timer.countdown 4
+    \\audio.pulse1.step 1
+    \\audio.pulse2.control 1
+    \\audio.pulse2.divider.period 2
+    \\audio.pulse2.divider.enabled 1
+    \\audio.pulse2.divider.timer.countdown 4
+    \\audio.pulse2.step 1
+    \\audio.sawtooth.accumulator_rate 1
+    \\audio.sawtooth.divider.period 2
+    \\audio.sawtooth.divider.enabled 1
+    \\audio.sawtooth.divider.timer.countdown 4
+    \\audio.sawtooth.accumulator 1
+    \\audio.sawtooth.step 1
     \\
     ,
 });

@@ -3,6 +3,7 @@ const Pulse = @import("./apu/pulse.zig");
 const Triangle = @import("./apu/triangle.zig");
 const Noise = @import("./apu/noise.zig");
 const Dmc = @import("./apu/dmc.zig");
+const HotFlag = @import("./cpu.zig").HotFlag;
 const AudioOutput = @import("./audio_output.zig").AudioOutput;
 const ChannelLevels = @import("./sample_window.zig").ChannelLevels;
 const SampleWindow = @import("./sample_window.zig").SampleWindow;
@@ -86,24 +87,29 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
         frame_interrupt: bool = false,
 
         cpu: *Cpu,
-        /// Memory the DMC fetches its sample bytes from.
+        /// Memory the DMC fetches its sample bytes from, and the sound channels of the cartridge.
         bus: *Bus,
         /// CPU cycle the APU has run up to.
         elapsed_cycles: u64 = 0,
         /// CPU cycle of the next sample or frame sequencer step.
         next_event_cycle: u64 = 0,
+        /// Copy of `Cartridge.hasAudio`, which saves a load through the bus and a comparison for every batch. Undefined until
+        /// `startSampleWindow`.
+        cartridge_has_audio: HotFlag = undefined,
         /// Undefined until `startSampleWindow`.
         sample_window: SampleWindow(Frontend) = undefined,
 
         /// Starts a sample window at CPU cycle `cycle`, which becomes the cycle the APU has run up to.
         pub fn startSampleWindow(self: *Self, audio: *AudioOutput(Frontend), cycle: u64) void {
             self.elapsed_cycles = cycle;
+            self.cartridge_has_audio = if (self.bus.cartridge.hasAudio()) .set else .clear;
             self.sample_window = .init(audio, cycle, .{
                 .pulse1 = self.pulse1.getSample(),
                 .pulse2 = self.pulse2.getSample(),
                 .triangle = self.triangle.getSample(),
                 .noise = self.noise.getSample(),
                 .dmc = self.dmc.getSample(),
+                .cartridge = self.bus.cartridge.audioLevel(),
             });
             self.scheduleNextEvent();
         }
@@ -237,6 +243,7 @@ pub fn APU(comptime Cpu: type, comptime Bus: type, comptime Frontend: type) type
                 .triangle = self.triangle.advance(cycles),
                 .noise = self.noise.advance(cycles),
                 .dmc = self.dmc.advance(cycles, self.bus),
+                .cartridge = if (self.cartridge_has_audio.isSet()) self.bus.cartridge.advanceAudio(cycles) else 0,
             };
             if (self.dmc.interrupt != dmc_interrupt_was_set) self.updateIrqLine();
             self.elapsed_cycles += cycles;
