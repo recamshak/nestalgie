@@ -2,6 +2,8 @@
 //! It holds only the displayed save in memory.
 const std = @import("std");
 const ButtonGestures = @import("./button_gestures.zig");
+const Cartridge = @import("./cartridge.zig").Cartridge;
+const Nes = @import("./nes.zig").Nes;
 const SaveFolder = @import("./save_folder.zig");
 const save_file = @import("./save_file.zig");
 const screenshot_view = @import("./screenshot_view.zig");
@@ -18,7 +20,7 @@ pub const Action = enum {
 
 allocator: std.mem.Allocator,
 rom_path: []const u8,
-rom_crc32: u32,
+game: save_file.Game,
 folder: SaveFolder,
 /// Newest first. Empty only once `update` has returned `close` for the deletion of the last save.
 numbers: std.ArrayList(u32),
@@ -40,12 +42,12 @@ pub fn init(frontend: anytype, allocator: std.mem.Allocator, rom_path: []const u
     const numbers = try folder.listNumbers(frontend);
     errdefer allocator.free(numbers);
     if (numbers.len == 0) return error.NoSaves;
-    const rom_crc32 = try readRomCrc32(frontend, allocator, rom_path);
+    const game = try readGame(frontend, allocator, rom_path);
 
     var self: SaveBrowser = .{
         .allocator = allocator,
         .rom_path = try allocator.dupe(u8, rom_path),
-        .rom_crc32 = rom_crc32,
+        .game = game,
         .folder = folder,
         .numbers = .fromOwnedSlice(numbers),
     };
@@ -60,10 +62,13 @@ pub fn deinit(self: *SaveBrowser) void {
     self.allocator.free(self.rom_path);
 }
 
-fn readRomCrc32(frontend: anytype, allocator: std.mem.Allocator, rom_path: []const u8) !u32 {
+fn readGame(frontend: anytype, allocator: std.mem.Allocator, rom_path: []const u8) !save_file.Game {
     const rom = try frontend.readFile(rom_path, allocator);
     defer allocator.free(rom);
-    return save_file.romCrc32(rom);
+    return .{
+        .rom_crc32 = save_file.romCrc32(rom),
+        .save_len = if (Cartridge.mapperOf(rom)) |mapper| Nes(@TypeOf(frontend.*)).saveLen(mapper) else |_| null,
+    };
 }
 
 /// Runs once per frame. `released` is the shortcut button released in this frame.
@@ -129,7 +134,7 @@ fn readDisplayedSave(self: *SaveBrowser, frontend: anytype) void {
     const number = self.numbers.items[self.displayed];
     self.save = self.folder.read(frontend, number) catch |err| return self.rejectSave(err);
     self.screenshot = save_file.readScreenshot(self.save) catch null;
-    _ = save_file.open(self.save, self.rom_crc32) catch |err| return self.rejectSave(err);
+    _ = save_file.open(self.save, self.game) catch |err| return self.rejectSave(err);
 }
 
 fn rejectSave(self: *SaveBrowser, err: anyerror) void {

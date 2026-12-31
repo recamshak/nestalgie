@@ -22,12 +22,6 @@ pub fn MainLoop(comptime Frontend: type) type {
         const Self = @This();
         const Screen = enum { menu, game };
 
-        /// Too large for the stack of the ESP32.
-        const SaveBuffers = struct {
-            screenshot: save_file.Screenshot,
-            save: [save_file.len]u8,
-        };
-
         frontend: *Frontend,
         allocator: std.mem.Allocator,
         /// Written by the menu and by the game, which keeps a pointer to it.
@@ -218,19 +212,22 @@ pub fn MainLoop(comptime Frontend: type) type {
 
         /// Advances the game by one frame and returns the number of the save.
         fn saveGame(self: *Self) !u32 {
-            const buffers = try self.allocator.create(SaveBuffers);
-            defer self.allocator.destroy(buffers);
-            try self.captureMutedFrame(&buffers.screenshot);
+            // Both buffers are too large for the stack of the ESP32.
+            const screenshot = try self.allocator.create(save_file.Screenshot);
+            defer self.allocator.destroy(screenshot);
+            const save = try self.allocator.alloc(u8, Nes(Frontend).saveLen(self.nes.cartridge.mapper));
+            defer self.allocator.free(save);
+            try self.captureMutedFrame(screenshot);
             if (self.frontend.drawNextFrame()) {
-                screenshot_view.draw(self.frontend, &buffers.screenshot, &.{});
+                screenshot_view.draw(self.frontend, screenshot, &.{});
                 self.frontend.presentFrame();
             }
             self.playSilentFrame();
 
-            self.nes.save(self.rom, &buffers.screenshot, &buffers.save);
+            self.nes.save(self.rom, screenshot, save);
             const folder: SaveFolder = try .init(self.allocator, self.rom_path);
             defer folder.deinit();
-            return folder.add(self.frontend, &buffers.save);
+            return folder.add(self.frontend, save);
         }
 
         fn captureMutedFrame(self: *Self, screenshot: *save_file.Screenshot) !void {
@@ -1473,7 +1470,7 @@ test "the save browser opens on the newest save, Up and Down stop at the ends, a
     try std.testing.expectEqual(.menu, system.main_loop.screen);
     system.hold(.{}, 1);
     try std.testing.expectEqual(.game, system.main_loop.screen);
-    const saved_ram = files[1].contents[save_file.len - Cartridge.memories_len - ram.len ..][0..ram.len];
+    const saved_ram = files[1].contents[files[1].contents.len - @sizeOf(Cartridge.Memory) - ram.len ..][0..ram.len];
     try std.testing.expectEqualSlices(u8, saved_ram, ram);
 }
 
@@ -1506,7 +1503,8 @@ test "B returns from the save browser to the same folder, highlighted game and s
 }
 
 test "each kind of unusable save shows its error and cannot be loaded, and the others can be browsed" {
-    const rom = buildRom(0, 1, &tone_and_colors);
+    // The saves of the two mappers have different lengths.
+    const rom = buildRom(4, 1, &tone_and_colors);
     const other = buildRom(0, 1, &record_a_presses);
     var system: TestSystem = undefined;
     system.openMenuWithFolders(&.{
@@ -1528,18 +1526,23 @@ test "each kind of unusable save shows its error and cannot be loaded, and the o
     try system.frontend.writeFile("games/.save/2/6.sav", save);
     save[save.len - 1] ^= 0x10;
     try system.frontend.writeFile("games/.save/2/7.sav", save);
+    const longer = try std.mem.concat(std.testing.allocator, u8, &.{ usable, "0" });
+    defer std.testing.allocator.free(longer);
+    save_file.seal(longer, &other, screenshotOf(usable));
+    try system.frontend.writeFile("games/.save/2/8.sav", longer);
     const cycles = system.main_loop.nes.total_cpu_cycles;
     system.press(.{ .down = 1 });
     system.openSaves();
 
     const screenshot = screenshotOf(save);
     for ([_]struct { ?*const save_file.Screenshot, []const u8, []const u8 }{
-        .{ screenshot, "1/6", "Damaged save" },
-        .{ screenshot, "2/6", "Save of another game" },
-        .{ screenshot, "3/6", "Save of another version" },
-        .{ screenshotOf(usable), "4/6", browser_hints_in_game },
-        .{ null, "5/6", "Damaged save" },
-        .{ null, "6/6", "Cannot read file" },
+        .{ screenshotOf(longer), "1/7", "Damaged save" },
+        .{ screenshot, "2/7", "Damaged save" },
+        .{ screenshot, "3/7", "Save of another game" },
+        .{ screenshot, "4/7", "Save of another version" },
+        .{ screenshotOf(usable), "5/7", browser_hints_in_game },
+        .{ null, "6/7", "Damaged save" },
+        .{ null, "7/7", "Cannot read file" },
     }) |case| {
         const picture, const position, const bottom_text = case;
         if (picture != screenshotOf(usable)) for ([_]Controller.Status{ .{ .a = 1 }, start }) |buttons| {

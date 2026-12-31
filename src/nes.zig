@@ -22,11 +22,6 @@ const internal_ram_len = 2048;
 /// An instruction takes up to 8 cycles, plus an OAM DMA that starts on an odd cycle.
 const max_cpu_lead_dots = (8 + oam_dma_cycles + 1) * dots_per_cpu_cycle;
 
-/// Bytes that `Nes.transferRegisters` encodes, whatever the mapper.
-pub const registers_len = 442;
-/// Length of the state in a save. It is the same for every cartridge.
-pub const state_len = registers_len + internal_ram_len + Cartridge.memories_len;
-
 pub fn Nes(comptime Frontend: type) type {
     comptime frontend_contract.assertValid(Frontend);
     return struct {
@@ -211,16 +206,37 @@ pub fn Nes(comptime Frontend: type) type {
             };
         }
 
-        /// Writes a save of the game to `bytes`. It must run between two frames. `rom` is the image of the cartridge.
-        pub fn save(self: *Self, rom: []const u8, screenshot: *const save_file.Screenshot, bytes: *[save_file.len]u8) void {
+        /// Length of every save of a game with this mapper.
+        pub fn saveLen(mapper: Cartridge.MapperName) usize {
+            return switch (mapper) {
+                inline else => |comptime_mapper| comptime save_file.state_offset + stateLen(comptime_mapper),
+            };
+        }
+
+        /// Transfers the state of a blank system, because the length does not depend on any value.
+        fn stateLen(comptime mapper: Cartridge.MapperName) usize {
+            @setEvalBranchQuota(100_000);
+            var cartridge_memory: Cartridge.Memory = undefined;
+            var audio: AudioOutput(Frontend) = .{ .frontend = undefined, .sample_rate = 44_100, .buffer = &.{} };
+            var nes: Self = undefined;
+            const cartridge: Cartridge = .withoutRom(mapper, &cartridge_memory);
+            nes.initWithRegisters(undefined, nes.powerOnRegisters(undefined, cartridge, &audio));
+            var counter: state_stream.LengthCounter = .{ .bytes = {} };
+            nes.transferState(&counter) catch |err| switch (err) {};
+            return counter.position;
+        }
+
+        /// Writes a save of the game to `bytes`, which has the length `saveLen`. It must run between two frames. `rom` is the
+        /// image of the cartridge.
+        pub fn save(self: *Self, rom: []const u8, screenshot: *const save_file.Screenshot, bytes: []u8) void {
             std.debug.assert(self.ppu.isBetweenFrames());
             std.debug.assert(self.apu.elapsed_cycles == self.total_cpu_cycles);
-            const state = save_file.stateBytes(bytes);
+            std.debug.assert(bytes.len == saveLen(self.cartridge.mapper));
+            const state = bytes[save_file.state_offset..];
             @memset(state, 0);
             var encoder: state_stream.Encoder = .{ .bytes = state };
-            transferRegisters(self, &encoder) catch |err| switch (err) {};
-            std.debug.assert(encoder.position == registers_len);
-            self.transferMemories(&encoder);
+            self.transferState(&encoder) catch |err| switch (err) {};
+            std.debug.assert(encoder.position == state.len);
             save_file.seal(bytes, rom, screenshot);
         }
 
@@ -234,7 +250,8 @@ pub fn Nes(comptime Frontend: type) type {
             rom: []const u8,
             bytes: []const u8,
         ) save_file.LoadError!void {
-            var decoder: state_stream.Decoder = .{ .bytes = try save_file.open(bytes, save_file.romCrc32(rom)) };
+            const state = try save_file.open(bytes, .{ .rom_crc32 = save_file.romCrc32(rom), .save_len = saveLen(cartridge.mapper) });
+            var decoder: state_stream.Decoder = .{ .bytes = state };
             var registers = self.powerOnRegisters(frontend, cartridge, audio);
             try transferRegisters(&registers, &decoder);
             registers.apu.restartResampling(registers.total_cpu_cycles);
@@ -244,8 +261,14 @@ pub fn Nes(comptime Frontend: type) type {
         }
 
         pub fn recordStateLayout(self: *Self, recorder: *state_stream.LayoutRecorder) void {
-            transferRegisters(self, recorder) catch |err| switch (err) {};
-            self.transferMemories(recorder);
+            self.transferState(recorder) catch |err| switch (err) {};
+        }
+
+        /// Not for the decoder, which has to validate the registers before it changes `self`.
+        fn transferState(self: *Self, stream: anytype) !void {
+            comptime std.debug.assert(!@TypeOf(stream.*).is_decoder);
+            try transferRegisters(self, stream);
+            self.transferMemories(stream);
         }
 
         /// `registers` points to a `Registers` or to a `Self`.

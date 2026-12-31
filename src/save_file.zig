@@ -1,9 +1,8 @@
 //! Layout and integrity of a save. `Nes.save` and `Nes.initFromSave` handle the state in it.
 const std = @import("std");
-const registers_len = @import("./nes.zig").registers_len;
-const state_len = @import("./nes.zig").state_len;
 
-/// Increase it with every change to the layout or to the meaning of the state.
+/// Increase it with every change to the layout or to the meaning of the state, which rejects the saves of every game. A
+/// change to the length of the state of one mapper does not need it, because `open` rejects the other length.
 const format_version = 1;
 const identification = "NESTSAVE";
 
@@ -12,20 +11,24 @@ const version_offset = identification.len;
 const screenshot_offset = version_offset + 4;
 const rom_crc32_offset = screenshot_offset + @sizeOf(Screenshot);
 const checksum_offset = rom_crc32_offset + 4;
-const state_offset = checksum_offset + 4;
-pub const len = state_offset + state_len;
+/// The state takes the rest of the save.
+pub const state_offset = checksum_offset + 4;
 
 /// NES color indices from 0 to 63.
 pub const Screenshot = [240][256]u8;
 
 pub const LoadError = error{ Damaged, IncompatibleVersion, WrongGame };
 
-pub fn stateBytes(bytes: *[len]u8) *[state_len]u8 {
-    return bytes[state_offset..];
-}
+/// The game that a save has to belong to.
+pub const Game = struct {
+    /// See `romCrc32`.
+    rom_crc32: u32,
+    /// See `Nes.saveLen`. Null if the ROM cannot be loaded. The length of its saves is then not checked.
+    save_len: ?usize,
+};
 
 /// Completes a save that holds its state.
-pub fn seal(bytes: *[len]u8, rom: []const u8, screenshot: *const Screenshot) void {
+pub fn seal(bytes: []u8, rom: []const u8, screenshot: *const Screenshot) void {
     bytes[0..identification.len].* = identification.*;
     writeU32(bytes, version_offset, format_version);
     @memcpy(bytes[screenshot_offset..][0..@sizeOf(Screenshot)], std.mem.asBytes(screenshot));
@@ -38,15 +41,15 @@ pub fn romCrc32(rom: []const u8) u32 {
     return std.hash.Crc32.hash(rom);
 }
 
-/// Returns the state of an intact save of the game whose ROM has the given `romCrc32`. Its values can still be invalid.
-pub fn open(bytes: []const u8, expected_rom_crc32: u32) LoadError!*const [state_len]u8 {
+/// Returns the state of an intact save of `game`. Its values can still be invalid.
+pub fn open(bytes: []const u8, game: Game) LoadError![]const u8 {
     if (!isIdentified(bytes)) return error.Damaged;
     if (readU32(bytes, version_offset) != format_version) return error.IncompatibleVersion;
-    if (bytes.len != len) return error.Damaged;
-    const save = bytes[0..len];
-    if (readU32(save, checksum_offset) != checksum(save)) return error.Damaged;
-    if (readU32(save, rom_crc32_offset) != expected_rom_crc32) return error.WrongGame;
-    return save[state_offset..];
+    if (bytes.len < state_offset) return error.Damaged;
+    if (readU32(bytes, checksum_offset) != checksum(bytes)) return error.Damaged;
+    if (readU32(bytes, rom_crc32_offset) != game.rom_crc32) return error.WrongGame;
+    if (game.save_len) |save_len| if (bytes.len != save_len) return error.Damaged;
+    return bytes[state_offset..];
 }
 
 /// Reads the screenshot of a save of any version. The checksum is not verified, because its place depends on the version.
@@ -62,7 +65,7 @@ fn isIdentified(bytes: []const u8) bool {
 }
 
 /// Covers everything except itself.
-fn checksum(bytes: *const [len]u8) u32 {
+fn checksum(bytes: []const u8) u32 {
     var crc: std.hash.Crc32 = .init();
     crc.update(bytes[0..checksum_offset]);
     crc.update(bytes[state_offset..]);
@@ -82,7 +85,7 @@ const Cartridge = @import("./cartridge.zig").Cartridge;
 const MMC1 = @import("./mapper/mmc1.zig").MMC1;
 const HeadlessNes = @import("./test_harness.zig").HeadlessNes;
 const LayoutRecorder = @import("./state_stream.zig").LayoutRecorder;
-const MapperName = std.meta.Tag(Cartridge.Mapper);
+const MapperName = Cartridge.MapperName;
 
 /// Uses every component on every frame, and changes the bank, the mirroring and the period of the scanline IRQ with the
 /// frame number.
@@ -304,10 +307,19 @@ fn load(system: *HeadlessNes, rom: []const u8, bytes: []const u8) !void {
     try system.nes.initFromSave(&system.frontend, cartridge, &system.audio, rom, bytes);
 }
 
-fn saveOf(system: *HeadlessNes, rom: []const u8) [len]u8 {
-    var bytes: [len]u8 = undefined;
-    system.nes.save(rom, &test_screenshot, &bytes);
+/// The caller frees the result with `testing.allocator`.
+fn saveOf(system: *HeadlessNes, rom: []const u8) ![]u8 {
+    const bytes = try testing.allocator.alloc(u8, @TypeOf(system.nes).saveLen(system.nes.cartridge.mapper));
+    system.nes.save(rom, &test_screenshot, bytes);
     return bytes;
+}
+
+fn expectSameSave(expected: *HeadlessNes, actual: *HeadlessNes, rom: []const u8) !void {
+    const expected_save = try saveOf(expected, rom);
+    defer testing.allocator.free(expected_save);
+    const actual_save = try saveOf(actual, rom);
+    defer testing.allocator.free(actual_save);
+    try testing.expectEqualSlices(u8, expected_save, actual_save);
 }
 
 fn discardAudio(system: *HeadlessNes) void {
@@ -333,12 +345,13 @@ test "a game restored into a new system continues with the same picture, sound a
             var original: HeadlessNes = undefined;
             try original.init(rom);
             runFrames(&original, frames_before_save);
-            const bytes = saveOf(&original, rom);
-            try testing.expectEqualDeep(&test_screenshot, try readScreenshot(&bytes));
+            const bytes = try saveOf(&original, rom);
+            defer testing.allocator.free(bytes);
+            try testing.expectEqualDeep(&test_screenshot, try readScreenshot(bytes));
 
             var restored: HeadlessNes = undefined;
             try restored.init(rom);
-            try load(&restored, rom, &bytes);
+            try load(&restored, rom, bytes);
             // A restored game restarts its resampling. The sound is comparable once the original does the same.
             original.nes.apu.restartResampling(original.nes.total_cpu_cycles);
             for ([_]*HeadlessNes{ &original, &restored }) |system| {
@@ -353,7 +366,7 @@ test "a game restored into a new system continues with the same picture, sound a
                 try testing.expectEqualSlices(u8, &original.nes.internal_ram, &restored.nes.internal_ram);
             }
             try expectSameAudio(&original, &restored);
-            try testing.expectEqualSlices(u8, &saveOf(&original, rom), &saveOf(&restored, rom));
+            try expectSameSave(&original, &restored, rom);
         }
     }
 }
@@ -431,18 +444,20 @@ test "a save made at one sample rate loads at another and the CPU sees the same"
     runFrames(&original, 77);
     var restored: HeadlessNes = undefined;
     try restored.initWithAudio(rom, .{ .sample_rate = 22_050 });
-    try load(&restored, rom, &saveOf(&original, rom));
+    const save = try saveOf(&original, rom);
+    defer testing.allocator.free(save);
+    try load(&restored, rom, save);
 
     runFrames(&original, 80);
     runFrames(&restored, 80);
 
-    try testing.expectEqualSlices(u8, &saveOf(&original, rom), &saveOf(&restored, rom));
+    try expectSameSave(&original, &restored, rom);
     const expected_samples = 22_050 * 80 / 60;
     try testing.expectApproxEqRel(expected_samples, @as(f64, @floatFromInt(restored.producedSampleCount())), 0.01);
 }
 
-/// Makes the checksum valid again after a change to `bytes`.
-fn reseal(bytes: *[len]u8) void {
+/// Makes the checksum valid again after a change to `bytes` or to its length.
+fn reseal(bytes: []u8) void {
     writeU32(bytes, checksum_offset, checksum(bytes));
 }
 
@@ -453,32 +468,42 @@ test "each kind of rejected save has its own error and leaves the running game u
     var system: HeadlessNes = undefined;
     try system.init(rom);
     runFrames(&system, 20);
-    const intact = saveOf(&system, rom);
+    const intact = try saveOf(&system, rom);
+    defer testing.allocator.free(intact);
+    const modified = try testing.allocator.alloc(u8, intact.len + 1);
+    defer testing.allocator.free(modified);
     runFrames(&system, 20);
     const before = std.mem.asBytes(&system).*;
 
-    for ([_]usize{ 0, screenshot_offset - 1, screenshot_offset, state_offset, len - 1 }) |truncated_len| {
+    for ([_]usize{ 0, screenshot_offset - 1, screenshot_offset, state_offset - 1, state_offset, intact.len - 1 }) |truncated_len| {
         try testing.expectError(error.Damaged, load(&system, rom, intact[0..truncated_len]));
     }
-    try testing.expectError(error.Damaged, load(&system, rom, &(intact ++ [_]u8{0})));
-    for ([_]usize{ 0, screenshot_offset, rom_crc32_offset, checksum_offset, state_offset, len - 1 }) |offset| {
-        var modified = intact;
-        modified[offset] ^= 0x10;
-        try testing.expectError(error.Damaged, load(&system, rom, &modified));
+    for ([_]usize{ state_offset, intact.len - 1, intact.len + 1 }) |other_len| {
+        @memset(modified, 0);
+        const kept_len = @min(other_len, intact.len);
+        @memcpy(modified[0..kept_len], intact[0..kept_len]);
+        reseal(modified[0..other_len]);
+        try testing.expectError(error.Damaged, load(&system, rom, modified[0..other_len]));
+    }
+    const same_len = modified[0..intact.len];
+    for ([_]usize{ 0, screenshot_offset, rom_crc32_offset, checksum_offset, state_offset, intact.len - 1 }) |offset| {
+        @memcpy(same_len, intact);
+        same_len[offset] ^= 0x10;
+        try testing.expectError(error.Damaged, load(&system, rom, same_len));
     }
 
-    var other_version = intact;
-    writeU32(&other_version, version_offset, format_version + 1);
-    try testing.expectError(error.IncompatibleVersion, load(&system, rom, &other_version));
-    try testing.expectError(error.IncompatibleVersion, load(&system, rom, other_version[0 .. len - 1]));
+    @memcpy(same_len, intact);
+    writeU32(same_len, version_offset, format_version + 1);
+    try testing.expectError(error.IncompatibleVersion, load(&system, rom, same_len));
+    try testing.expectError(error.IncompatibleVersion, load(&system, rom, same_len[0 .. intact.len - 1]));
 
     const other_game: TestGame = .init(.{ .mapper = 2, .chr = .chr_ram });
-    try testing.expectError(error.WrongGame, load(&system, other_game.rom(), &intact));
+    try testing.expectError(error.WrongGame, load(&system, other_game.rom(), intact));
 
-    var invalid_values = intact;
-    @memset(invalid_values[state_offset..], 0xFF);
-    reseal(&invalid_values);
-    try testing.expectError(error.Damaged, load(&system, rom, &invalid_values));
+    @memcpy(same_len, intact);
+    @memset(same_len[state_offset..], 0xFF);
+    reseal(same_len);
+    try testing.expectError(error.Damaged, load(&system, rom, same_len));
 
     try testing.expectEqualSlices(u8, &before, std.mem.asBytes(&system));
 }
@@ -490,16 +515,20 @@ test "no value in the state makes the emulator misbehave, even with a valid chec
     var system: HeadlessNes = undefined;
     try system.init(rom);
     runFrames(&system, 77);
-    const intact = saveOf(&system, rom);
+    const intact = try saveOf(&system, rom);
+    defer testing.allocator.free(intact);
+    const modified = try testing.allocator.alloc(u8, intact.len);
+    defer testing.allocator.free(modified);
 
+    const memories_len = system.nes.internal_ram.len + @sizeOf(Cartridge.Memory);
     var rejected: usize = 0;
-    for (0..registers_len) |offset| {
+    for (state_offset..intact.len - memories_len) |offset| {
         // The last one is the address of $4015, where a read runs the APU.
         for ([_][]const u8{ "\x00", "\x09", "\xFF", "\x15\x40" }) |values| {
-            var modified = intact;
-            @memcpy(modified[state_offset + offset ..][0..values.len], values);
-            reseal(&modified);
-            load(&system, rom, &modified) catch |err| {
+            @memcpy(modified, intact);
+            @memcpy(modified[offset..][0..values.len], values);
+            reseal(modified);
+            load(&system, rom, modified) catch |err| {
                 try testing.expectEqual(error.Damaged, err);
                 rejected += 1;
                 continue;
@@ -534,7 +563,7 @@ const RecordedLayouts = struct {
 fn expectLayout(owner: []const u8, expected: []const u8, actual: []const u8) !void {
     testing.expectEqualStrings(expected, actual) catch |err| {
         std.debug.print(
-            \\The save layout of {s} changed. Update its expected layout and increase `format_version`.
+            \\The save layout of {s} changed. Update its expected layout, and increase `format_version` if its comment asks for it.
             \\A new name for the same value needs no new format version.
             \\
         , .{owner});
@@ -677,7 +706,7 @@ const expected_shared_layout =
     \\apu.dmc.output 1
     \\controller.shift_register 1
     \\cartridge.mirroring 1 horizontal=0 vertical=1 first_nametable_only=2 second_nametable_only=3
-    \\cartridge.mapper 18
+    \\cartridge.mapper payload
     \\internal_ram 2048
     \\vram 2048
     \\chr_ram 8192

@@ -38,9 +38,20 @@ pub const Cartridge = struct {
         tc0690: TC0690,
         vrc6a: VRC6a,
 
-        /// Length of the longest mapper state, which is the one of VRC6a.
-        pub const encoded_len = 18;
+        fn powerOn(name: MapperName, prg_rom: []const u8, prg_ram: *PrgRam) Mapper {
+            switch (name) {
+                inline else => |comptime_name| {
+                    const Payload = @FieldType(Mapper, @tagName(comptime_name));
+                    return @unionInit(Mapper, @tagName(comptime_name), if (@hasField(Payload, "prg_ram"))
+                        .{ .prg_rom = prg_rom, .prg_ram = prg_ram }
+                    else
+                        .{ .prg_rom = prg_rom });
+                },
+            }
+        }
     };
+
+    pub const MapperName = std.meta.Tag(Mapper);
 
     /// RAM used by the cartridge. It must outlive the `Cartridge`.
     pub const Memory = struct {
@@ -88,7 +99,7 @@ pub const Cartridge = struct {
         };
     }
 
-    /// Leaves out the memories. The state of every mapper takes the same number of bytes.
+    /// Leaves out the memories. The length depends only on the mapper.
     pub fn transferState(self: *Cartridge, stream: anytype) !void {
         var derived = .{ .mirroring = self.ppu_memory.currentMirroring() };
         try stream.fields(&derived, .{.mirroring});
@@ -107,9 +118,7 @@ pub const Cartridge = struct {
         self.ppu_memory.setMirroring(mirroring);
     }
 
-    pub const memories_len = @sizeOf(Memory);
-
-    /// Transfers `memories_len` bytes. Those of a memory that the cartridge does not have stay unused.
+    /// Transfers the same number of bytes for every cartridge. Those of a memory that the cartridge does not have stay unused.
     pub fn transferMemories(self: *Cartridge, stream: anytype) void {
         stream.memory("vram", ppu_memory.vram_size, self.ppu_memory.vram);
         stream.memory("chr_ram", ppu_memory.chr_size, self.ppu_memory.chrRam());
@@ -155,18 +164,7 @@ pub const Cartridge = struct {
     /// still belong to a running game.
     pub fn load(rom: []const u8, memory: *Memory) CartridgeError!Cartridge {
         const ines = try INes.parse(rom);
-        const mapper: Mapper = switch (ines.mapper_number) {
-            0 => .{ .nrom = .{ .prg_rom = ines.prg_rom } },
-            1 => .{ .mmc1 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
-            2 => .{ .uxrom = .{ .prg_rom = ines.prg_rom } },
-            3 => .{ .cnrom = .{ .prg_rom = ines.prg_rom } },
-            4 => .{ .mmc3 = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
-            7 => .{ .axrom = .{ .prg_rom = ines.prg_rom } },
-            23 => .{ .vrc2b = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
-            24 => .{ .vrc6a = .{ .prg_rom = ines.prg_rom, .prg_ram = &memory.prg_ram } },
-            48 => .{ .tc0690 = .{ .prg_rom = ines.prg_rom } },
-            else => return CartridgeError.UnsupportedMapper,
-        };
+        const mapper: Mapper = .powerOn(try mapperWithNumber(ines.mapper_number), ines.prg_rom, &memory.prg_ram);
         const mirroring = if (mapper == .axrom) AXROM.power_on_mirroring else ines.mirroring;
         return .{
             .mapper = mapper,
@@ -174,6 +172,35 @@ pub const Cartridge = struct {
                 inline else => |*m| m.prgWindows(),
             },
             .ppu_memory = .init(ines.chr_rom, &memory.chr_ram, &memory.vram, mirroring),
+        };
+    }
+
+    /// Fails like `load` does. `rom` is an iNES image.
+    pub fn mapperOf(rom: []const u8) CartridgeError!MapperName {
+        return mapperWithNumber((try INes.parse(rom)).mapper_number);
+    }
+
+    fn mapperWithNumber(ines_mapper_number: u8) error{UnsupportedMapper}!MapperName {
+        return switch (ines_mapper_number) {
+            0 => .nrom,
+            1 => .mmc1,
+            2 => .uxrom,
+            3 => .cnrom,
+            4 => .mmc3,
+            7 => .axrom,
+            23 => .vrc2b,
+            24 => .vrc6a,
+            48 => .tc0690,
+            else => error.UnsupportedMapper,
+        };
+    }
+
+    /// Only the layout of its state is valid. It has no PRG-ROM to map or to read.
+    pub fn withoutRom(mapper: MapperName, memory: *Memory) Cartridge {
+        return .{
+            .mapper = .powerOn(mapper, &.{}, &memory.prg_ram),
+            .prg_windows = undefined,
+            .ppu_memory = .init(&.{}, &memory.chr_ram, &memory.vram, .horizontal),
         };
     }
 };
