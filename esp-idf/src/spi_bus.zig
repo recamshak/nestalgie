@@ -21,6 +21,8 @@ pub fn init(max_transfer_bytes: c_int) idf.Error!void {
         .max_transfer_sz = max_transfer_bytes,
     };
     try idf.check(c.spi_bus_initialize(host, &config, c.SPI_DMA_CH_AUTO));
+    // No device drives MISO while none is selected. If the line stays low then, the SDSPI driver takes the card for busy and waits 40 ms.
+    try idf.check(c.gpio_pullup_en(c.CONFIG_NESTALGIE_SPI_PIN_MISO));
 }
 
 /// Drives the chip select line high.
